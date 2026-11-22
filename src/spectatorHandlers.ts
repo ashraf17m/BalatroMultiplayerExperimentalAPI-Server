@@ -42,6 +42,9 @@ export const spectatorActionStreamAction = (
 	if (!client.isInMatch) return
 
 	lobby.appendPlayerAction(client.id, { actionData, stepIndex })
+	// The journal append above stamped this acceptance; relay the identical
+	// token so spectators can prove they agree on the match ordering.
+	const matchSeq = lobby.matchReplay.currentMatchSeq ?? undefined
 
 	for (const [spectatorId, targetId] of lobby.spectatorTargets.entries()) {
 		if (targetId === client.id) {
@@ -52,6 +55,7 @@ export const spectatorActionStreamAction = (
 					playerId: client.id,
 					actionData,
 					stepIndex,
+					matchSeq,
 				})
 			}
 		}

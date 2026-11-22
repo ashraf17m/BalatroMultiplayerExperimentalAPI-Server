@@ -45,6 +45,7 @@ export type MatchReplayEventInput = {
 	scopeId?: number
 	type: string
 	data: JsonObject
+	matchSeq?: number
 }
 
 type MatchReplayEvent = MatchReplayEventInput & { sequence: number }
@@ -87,6 +88,8 @@ type ActiveRecording = {
 	participantIds: Set<string>
 	lastSteps: Map<string, number>
 	failed: boolean
+	/** Match-wide monotone stamp shared by the journal entry and the wire relay. */
+	matchSeq: number
 }
 
 const ACTIONS_WITH_CANONICAL_SERVER_EVENTS = new Set([
@@ -140,6 +143,7 @@ export class MatchReplayRecorder {
 				participantIds: new Set(input.participants.map((player) => player.id)),
 				lastSteps: new Map(),
 				failed: false,
+				matchSeq: 0,
 				manifest: {
 					formatVersion: MATCH_REPLAY_FORMAT_VERSION,
 					id,
@@ -208,6 +212,16 @@ export class MatchReplayRecorder {
 	recordEvent = (event: MatchReplayEventInput): number | null =>
 		this.appendEvent(event)
 
+	/**
+	 * The wire-visible match sequence of the most recently accepted player
+	 * action. Stamped inside appendPlayerAction so the journal entry and the
+	 * spectator relay carry the identical ordering token — one acceptance, one
+	 * stamp, two consumers. Null when no recording is active.
+	 */
+	get currentMatchSeq(): number | null {
+		return this.active && !this.active.failed ? this.active.matchSeq : null
+	}
+
 	appendPlayerAction = (
 		playerId: string,
 		action: { actionData: string; stepIndex: number },
@@ -236,6 +250,9 @@ export class MatchReplayRecorder {
 
 			const previousStep = this.active.lastSteps.get(playerId) ?? 0
 			if (action.stepIndex <= previousStep) return true
+			// One monotone stamp per accepted action, shared across seats: two
+			// spectators ordering by matchSeq provably see the same match.
+			this.active.matchSeq += 1
 			if (action.stepIndex > previousStep + 1) {
 				const gap = {
 					actorId: playerId,
@@ -260,6 +277,7 @@ export class MatchReplayRecorder {
 				scope: 'player',
 				type: parsed.type,
 				data: parsed.data as JsonObject,
+				matchSeq: this.active.matchSeq,
 			}) !== null
 		} catch {
 			return false

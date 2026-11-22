@@ -63,7 +63,7 @@ class Lobby {
 	/** Last time each spectator asked the target for a live snapshot (rate limit) */
 	spectatorSnapshotRequestAt = new Map<string, number>()
 	/** Buffer of recent actions streamed by players (capped at 2000 per player) */
-	private playerActionLogs = new Map<string, Array<{ actionData: string; stepIndex: number }>>()
+	private playerActionLogs = new Map<string, Array<{ actionData: string; stepIndex: number; matchSeq: number | null }>>()
 	matchStartConfig: {
 		seed?: string
 		stake: number
@@ -81,13 +81,13 @@ class Lobby {
 			log = []
 			this.playerActionLogs.set(playerId, log)
 		}
-		log.push(action)
+		log.push({ ...action, matchSeq: this.matchReplay.currentMatchSeq })
 		if (log.length > 2000) {
 			log.shift()
 		}
 	}
 
-	getPlayerActionLog = (playerId: string): Array<{ actionData: string; stepIndex: number }> => {
+	getPlayerActionLog = (playerId: string): Array<{ actionData: string; stepIndex: number; matchSeq: number | null }> => {
 		return this.playerActionLogs.get(playerId) ?? []
 	}
 

@@ -55,6 +55,8 @@ export type ActionSpectatorActionStream = {
 	playerId: string
 	actionData: string
 	stepIndex: number
+	/** Match-wide monotone acceptance stamp (shared with the server journal). */
+	matchSeq?: number
 }
 export type ActionSpectatorHistory = {
 	action: 'spectatorHistory'

@@ -1,5 +1,9 @@
 import test from 'node:test'
+import { createHash, randomUUID } from 'node:crypto'
+import { readFileSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
 import Lobby from '../src/Lobby.js'
+import { MatchReplayRecorder } from '../src/matchReplayRecorder.js'
 import {
 	spectatorActionStreamAction,
 	spectatorProvideSnapshotAction,
@@ -353,4 +357,68 @@ test('match end notifies spectators with matchEnded', () => {
 	assertNoEnvelopeByAction(spectator, 'win')
 	assertNoEnvelopeByAction(spectator, 'lose')
 	assertEnvelopeCountByAction(host, 'win', 1)
+})
+
+test('spectatorActionStream stamps a monotone match-wide sequence across seats', () => {
+	const root = join(process.cwd(), 'tests', '.tmp-match-seq', randomUUID())
+	try {
+		const { lobby, host, guest, spectator } = createSpectatorMatch()
+		const watcherB = createRecordedClient()
+		lobby.attachFreshClient(watcherB)
+		watcherB.role = 'spectator'
+		watcherB.isSpectator = true
+		lobby.matchReplay = new MatchReplayRecorder(root)
+		const recordingId = lobby.matchReplay.start({
+			lobbyCode: lobby.code,
+			gameMode: 'attrition',
+			lobbyType: 'ffa',
+			options: {},
+			matchConfig: null,
+			participants: [
+				{ id: host.id, username: 'host', team: null, lives: 2 },
+				{ id: guest.id, username: 'guest', team: null, lives: 2 },
+			],
+		})
+		if (!recordingId) throw new Error('recording should start')
+		lobby.spectatorTargets.set(spectator.id, host.id)
+		lobby.spectatorTargets.set(watcherB.id, guest.id)
+		clearSent(host, guest, spectator, watcherB)
+
+		const stream = (client: RecordedClient, step: number) =>
+			spectatorActionStreamAction({
+				actionData: JSON.stringify({ step, type: 'PLAY_HAND', data: { cards: [1] } }),
+				stepIndex: step,
+			}, client)
+
+		// Interleave two seats: the stamp must be match-wide, not per-player.
+		stream(host, 1)
+		stream(guest, 1)
+		stream(host, 2)
+		stream(guest, 2)
+		stream(host, 3)
+
+		const seqsA = getEnvelopesByAction(spectator, 'spectatorActionStream')
+			.map((envelope) => envelope.payload.matchSeq)
+		const seqsB = getEnvelopesByAction(watcherB, 'spectatorActionStream')
+			.map((envelope) => envelope.payload.matchSeq)
+		if (JSON.stringify(seqsA) !== JSON.stringify([1, 3, 5])) {
+			throw new Error(`host watcher should see stamps 1,3,5 — got ${JSON.stringify(seqsA)}`)
+		}
+		if (JSON.stringify(seqsB) !== JSON.stringify([2, 4])) {
+			throw new Error(`guest watcher should see stamps 2,4 — got ${JSON.stringify(seqsB)}`)
+		}
+
+		// The journal carries the identical stamps: one acceptance, one ordering.
+		const lobbyDirectory = join(
+			root,
+			createHash('sha256').update(lobby.code).digest('hex').slice(0, 20),
+		)
+		const events = readFileSync(join(lobbyDirectory, recordingId, 'events.jsonl'), 'utf8')
+			.trim().split('\n').filter(Boolean).map((line) => JSON.parse(line))
+		if (JSON.stringify(events.map((event) => event.matchSeq)) !== JSON.stringify([1, 2, 3, 4, 5])) {
+			throw new Error('journal entries must carry the same matchSeq as the wire relay')
+		}
+	} finally {
+		rmSync(root, { recursive: true, force: true })
+	}
 })
