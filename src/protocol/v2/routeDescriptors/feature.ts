@@ -20,7 +20,7 @@ const FEATURE_RELAY_ACTIONS = [
 	'spectatorActionStream',
 ] as const
 
-export const FEATURE_CLIENT_ACTIONS = [
+const FEATURE_CLIENT_ACTIONS = [
 	...FEATURE_RELAY_ACTIONS,
 	'spectatorWatchTarget',
 	'spectatorProvideSnapshot',

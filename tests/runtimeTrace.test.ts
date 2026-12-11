@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import {
+	flushServerLogs,
 	getServerLogPath,
 	isServerConsoleLogEnabled,
 	isServerLogColorEnabled,
@@ -67,7 +68,7 @@ test('traceRuntimeEvent formats non-primitive values without dumping payloads', 
 	)
 })
 
-test('traceServerEvent writes redacted summarized file output when enabled', () => {
+test('traceServerEvent writes redacted summarized file output when enabled', async () => {
 	const logPath = join(mkdtempSync(join(tmpdir(), 'mp-server-log-')), 'server.log')
 
 	withTemporaryEnv('MP_SERVER_LOG', '1', () => {
@@ -84,6 +85,7 @@ test('traceServerEvent writes redacted summarized file output when enabled', () 
 		})
 	})
 
+	await flushServerLogs()
 	const contents = readFileSync(logPath, 'utf8')
 	assert.match(contents, /\[server\] socket\.incoming/)
 	assert.match(contents, /"reconnectToken":"\[redacted\]"/)

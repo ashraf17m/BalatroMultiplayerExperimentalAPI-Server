@@ -332,8 +332,7 @@ const tryResolveTeamCoopBlind = (
 	}
 
 	const { teamScore, allTeammatesFinished } = getCoopBlindSnapshot(group)
-	const teamBlindTarget =
-		lobby.teamState.getBlindTarget(groupId) ?? parsedBlindTarget
+	const teamBlindTarget = lobby.teamState.getBlindTarget(groupId)
 
 	if (!teamBlindTarget && !allTeammatesFinished) {
 		return true
@@ -409,7 +408,7 @@ export const handleTeamCoopBlindRoundFailure = (client: Client) => {
 }
 
 export const handleTeamCoopBlindPlayHand = (
-	blindTarget: ActionHandlerArgs<ActionPlayHand>['blindTarget'],
+	blindTarget: InsaneInt | ActionHandlerArgs<ActionPlayHand>['blindTarget'] | null,
 	client: Client,
 ) => {
 	const group = getCoopBlindGroup(client)
@@ -430,9 +429,8 @@ export const handleTeamCoopBlindPlayHand = (
 		return false
 	}
 
-	return tryResolveTeamCoopBlind(
-		group,
-		parseReportedBlindTarget(blindTarget),
-		client,
-	)
+	const parsedBlindTarget = typeof blindTarget === 'string'
+		? parseReportedBlindTarget(blindTarget)
+		: blindTarget
+	return tryResolveTeamCoopBlind(group, parsedBlindTarget, client)
 }

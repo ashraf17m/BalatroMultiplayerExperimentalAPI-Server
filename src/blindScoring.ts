@@ -31,7 +31,7 @@ const sortScoresAscending = (scores: Iterable<InsaneInt>) =>
 		left.equalTo(right) ? 0 : left.lessThan(right) ? -1 : 1,
 	)
 
-export const medianScore = (scores: Iterable<InsaneInt>) => {
+const medianScore = (scores: Iterable<InsaneInt>) => {
 	const sortedScores = sortScoresAscending(scores)
 	const count = sortedScores.length
 	if (count === 0) {
@@ -47,9 +47,6 @@ export const medianScore = (scores: Iterable<InsaneInt>) => {
 		.add(sortedScores[upperMiddleIndex])
 		.div(new InsaneInt(0, 2, 0))
 }
-
-export const sumScores = (players: Client[]) =>
-	sumScoreValues(players.map((player) => player.score))
 
 export const buildTeamScoreSnapshot = (players: Client[]) => {
 	const teamScores = new Map<number, InsaneInt>()
@@ -73,7 +70,7 @@ const divideScoreByCount = (totalScore: InsaneInt, count: number) => {
 	return totalScore.div(new InsaneInt(0, Math.max(1, count), 0))
 }
 
-export const averageScore = (scores: Iterable<InsaneInt>, count: number) =>
+const averageScore = (scores: Iterable<InsaneInt>, count: number) =>
 	divideScoreByCount(sumScoreValues(scores), count)
 
 const getLog10Score = (score: InsaneInt) => {
@@ -112,41 +109,38 @@ const getAverageLog10Score = (scores: InsaneInt[]) => {
 	return averageScore(logScores, logScores.length)
 }
 
-const scoreGreaterThanGeometricMean = (
-	score: InsaneInt,
-	scores: InsaneInt[],
-) => {
-	if (scores.length === 0) {
-		return false
-	}
-
-	if (scores.some((candidate) => !candidate.greaterThan(ZERO_SCORE))) {
-		return score.greaterThan(ZERO_SCORE)
-	}
-
-	const logScore = getLog10Score(score)
-	const averageLogScore = getAverageLog10Score(scores)
-	return !!logScore && !!averageLogScore && logScore.greaterThan(averageLogScore)
-}
-
-export const scoreBeatsRuleTarget = (
-	score: InsaneInt,
+export const createScoreBeatsRuleTargetPredicate = (
 	scores: InsaneInt[],
 	scoreRule: PvpScoreRule,
-) => {
+): ((score: InsaneInt) => boolean) => {
 	if (scoreRule === 'average') {
-		return score.greaterThan(averageScore(scores, scores.length))
+		const target = averageScore(scores, scores.length)
+		return (score) => score.greaterThan(target)
 	}
 
 	if (scoreRule === 'median') {
-		return score.greaterThan(medianScore(scores))
+		const target = medianScore(scores)
+		return (score) => score.greaterThan(target)
 	}
 
 	if (scoreRule === 'geometric') {
-		return scoreGreaterThanGeometricMean(score, scores)
+		if (scores.length === 0) {
+			return () => false
+		}
+		if (scores.some((candidate) => !candidate.greaterThan(ZERO_SCORE))) {
+			return (score) => score.greaterThan(ZERO_SCORE)
+		}
+		const averageLogScore = getAverageLog10Score(scores)
+		if (!averageLogScore) {
+			return () => false
+		}
+		return (score) => {
+			const logScore = getLog10Score(score)
+			return !!logScore && logScore.greaterThan(averageLogScore)
+		}
 	}
 
-	return false
+	return () => false
 }
 
 const canResolveThresholdRuleEarlyForPlayers = (
@@ -166,17 +160,14 @@ const canResolveThresholdRuleEarlyForPlayers = (
 		return false
 	}
 
-	const scores = players.map((player) => player.score)
-	const activePlayerCanWin = scoreBeatsRuleTarget(
-		activePlayer.score,
-		scores,
+	const beatsTarget = createScoreBeatsRuleTargetPredicate(
+		players.map((player) => player.score),
 		scoreRule,
 	)
-	const everyoneElseCannotWin = settledPlayers.every(
-		(player) => !scoreBeatsRuleTarget(player.score, scores, scoreRule),
+	return (
+		beatsTarget(activePlayer.score) &&
+		settledPlayers.every((player) => !beatsTarget(player.score))
 	)
-
-	return activePlayerCanWin && everyoneElseCannotWin
 }
 
 const canResolveThresholdRuleEarlyForTeams = (
@@ -189,27 +180,23 @@ const canResolveThresholdRuleEarlyForTeams = (
 		return false
 	}
 
-	const [activeTeamId] = teamsWithHands
-	if (activeTeamId === undefined) {
-		return false
-	}
+	const activeTeamId = teamsWithHands.values().next().value!
+	const activeTeamScore = teamScores.get(activeTeamId)!
 
-	const activeTeamScore = teamScores.get(activeTeamId)
-	if (!activeTeamScore) {
-		return false
-	}
-
-	const scores = Array.from(teamScores.values())
-	const activeTeamCanWin = scoreBeatsRuleTarget(
-		activeTeamScore,
-		scores,
+	const beatsTarget = createScoreBeatsRuleTargetPredicate(
+		Array.from(teamScores.values()),
 		scoreRule,
 	)
-	const everyOtherTeamCannotWin = Array.from(teamScores.entries())
-		.filter(([teamId]) => teamId !== activeTeamId)
-		.every(([, score]) => !scoreBeatsRuleTarget(score, scores, scoreRule))
+	if (!beatsTarget(activeTeamScore)) {
+		return false
+	}
 
-	return activeTeamCanWin && everyOtherTeamCannotWin
+	for (const [teamId, score] of teamScores.entries()) {
+		if (teamId !== activeTeamId && beatsTarget(score)) {
+			return false
+		}
+	}
+	return true
 }
 
 const getTotalActiveHands = (players: Client[]) => {
@@ -238,6 +225,10 @@ const scoreStrictlyBeatsEveryOtherTeam = (
 		.every(([, teamScore]) => activeTeamScore.greaterThan(teamScore))
 
 const isDuelPairResolved = (left: Client, right: Client) => {
+	if (left.pvpTimedOut !== right.pvpTimedOut) {
+		return true
+	}
+
 	const leftOutOfHands = left.handsLeft <= 0
 	const rightOutOfHands = right.handsLeft <= 0
 
@@ -310,14 +301,9 @@ export const shouldResolveBlindNow = (lobby: Lobby, players: Client[]) => {
 		const { teamScores, teamsWithHands } = buildTeamScoreSnapshot(players)
 
 		if (teamsWithHands.size === 1) {
-			const [activeTeamId] = teamsWithHands
-			if (activeTeamId === undefined) {
-				return false
-			}
-
-			const activeTeamScore = teamScores.get(activeTeamId)
-			return !!activeTeamScore &&
-				scoreStrictlyBeatsEveryOtherTeam(activeTeamId, activeTeamScore, teamScores)
+			const activeTeamId = teamsWithHands.values().next().value!
+			const activeTeamScore = teamScores.get(activeTeamId)!
+			return scoreStrictlyBeatsEveryOtherTeam(activeTeamId, activeTeamScore, teamScores)
 		}
 
 		return false

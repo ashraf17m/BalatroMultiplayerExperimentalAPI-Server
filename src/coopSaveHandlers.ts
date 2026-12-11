@@ -257,8 +257,7 @@ export const saveCoopRunAction = (
 		return
 	}
 
-	const lobby = client.lobby
-	if (!lobby) return
+	const lobby = client.lobby!
 
 	const vote = args.cancel
 		? activeVotesByLobbyCode.get(lobby.code)
@@ -397,7 +396,6 @@ const createRestoreLobby = (
 		gamemode: 'gamemode_mp_coop',
 		max_players: save.players.length,
 	}, false)
-	lobby.setOption('max_players', save.players.length)
 	preparePlayerForCoopSaveRestoreLobby(lobby, client)
 	sendInitialLobbyJoinedState(lobby, client)
 

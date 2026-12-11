@@ -1,8 +1,10 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
+import { mkdir, rename, writeFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import type Client from './Client.js'
 
 const MAX_NAMES_PER_IP = 80
+const DIRECTORY_SAVE_DEBOUNCE_MS = 1000
 const BAN_STORE_PATH =
 	process.env.MP_IP_BANS_FILE?.trim() || resolve(process.cwd(), 'data', 'ip_bans.json')
 const PLAYER_DIRECTORY_STORE_PATH =
@@ -13,9 +15,13 @@ const IS_TEST_RUN =
 	process.env.NODE_TEST_CONTEXT !== undefined ||
 	process.env.npm_lifecycle_event === 'test' ||
 	process.argv.includes('--test')
-const SHOULD_PERSIST =
+const shouldPersistStores = () =>
 	process.env.MP_PLAYER_DIRECTORY_DISABLE_PERSISTENCE !== '1' &&
-	!IS_TEST_RUN
+	(process.env.MP_PLAYER_DIRECTORY_FORCE_PERSIST === '1' || !IS_TEST_RUN)
+const getPlayerDirectoryStorePath = () =>
+	process.env.MP_PLAYER_DIRECTORY_FILE?.trim() || PLAYER_DIRECTORY_STORE_PATH
+const getBanStorePath = () =>
+	process.env.MP_IP_BANS_FILE?.trim() || BAN_STORE_PATH
 
 export type PlayerDirectoryEntry = {
 	ip: string
@@ -91,21 +97,31 @@ const loadBans = () => {
 	}
 }
 
-const saveBans = () => {
-	if (!SHOULD_PERSIST) return
+const writeFileAtomicAsync = async (targetPath: string, contents: string) => {
+	await mkdir(dirname(targetPath), { recursive: true })
+	const temporaryPath = `${targetPath}.tmp`
+	await writeFile(temporaryPath, contents, 'utf8')
+	await rename(temporaryPath, targetPath)
+}
 
-	try {
-		mkdirSync(dirname(BAN_STORE_PATH), { recursive: true })
-		const body: PersistedBanStore = {
-			version: 1,
-			bans: Array.from(bannedIps.values()).sort((left, right) =>
-				left.ip.localeCompare(right.ip),
-			),
-		}
-		writeFileSync(BAN_STORE_PATH, `${JSON.stringify(body, null, 2)}\n`, 'utf8')
-	} catch (error) {
-		console.warn(`Failed to save IP ban store ${BAN_STORE_PATH}:`, error)
+let banWriteChain: Promise<void> = Promise.resolve()
+
+const saveBans = () => {
+	if (!shouldPersistStores()) return
+
+	const targetPath = getBanStorePath()
+	const body: PersistedBanStore = {
+		version: 1,
+		bans: Array.from(bannedIps.values()).sort((left, right) =>
+			left.ip.localeCompare(right.ip),
+		),
 	}
+	const serialized = `${JSON.stringify(body, null, 2)}\n`
+	banWriteChain = banWriteChain
+		.then(() => writeFileAtomicAsync(targetPath, serialized))
+		.catch((error) => {
+			console.warn(`Failed to save IP ban store ${targetPath}:`, error)
+		})
 }
 
 const getOrCreateEntry = (ip: string) => {
@@ -190,36 +206,60 @@ const loadPlayerDirectory = () => {
 	}
 }
 
-const savePlayerDirectory = () => {
-	if (!SHOULD_PERSIST) return
+let directorySaveTimer: ReturnType<typeof setTimeout> | null = null
+let directorySaveDirty = false
+let directoryWriteChain: Promise<void> = Promise.resolve()
 
-	try {
-		mkdirSync(dirname(PLAYER_DIRECTORY_STORE_PATH), { recursive: true })
-		const body: PersistedPlayerDirectoryStore = {
-			version: 1,
-			players: Array.from(entriesByIp.values())
-				.map((entry) => ({
-					ip: entry.ip,
-					names: [...entry.names],
-					firstSeenAt: entry.firstSeenAt,
-					lastSeenAt: entry.lastSeenAt,
-					connectionCount: entry.connectionCount,
-					lastClientId: entry.lastClientId,
-					lastLobbyCode: entry.lastLobbyCode,
-				}))
-				.sort((left, right) => left.ip.localeCompare(right.ip)),
-		}
-		writeFileSync(
-			PLAYER_DIRECTORY_STORE_PATH,
-			`${JSON.stringify(body, null, 2)}\n`,
-			'utf8',
-		)
-	} catch (error) {
-		console.warn(
-			`Failed to save player directory store ${PLAYER_DIRECTORY_STORE_PATH}:`,
-			error,
-		)
+const enqueuePlayerDirectoryWrite = () => {
+	if (!shouldPersistStores() || !directorySaveDirty) {
+		return directoryWriteChain
 	}
+
+	directorySaveDirty = false
+	const targetPath = getPlayerDirectoryStorePath()
+	const body: PersistedPlayerDirectoryStore = {
+		version: 1,
+		players: Array.from(entriesByIp.values())
+			.map((entry) => ({
+				ip: entry.ip,
+				names: [...entry.names],
+				firstSeenAt: entry.firstSeenAt,
+				lastSeenAt: entry.lastSeenAt,
+				connectionCount: entry.connectionCount,
+				lastClientId: entry.lastClientId,
+				lastLobbyCode: entry.lastLobbyCode,
+			}))
+			.sort((left, right) => left.ip.localeCompare(right.ip)),
+	}
+	const serialized = `${JSON.stringify(body, null, 2)}\n`
+	directoryWriteChain = directoryWriteChain
+		.then(() => writeFileAtomicAsync(targetPath, serialized))
+		.catch((error) => {
+			console.warn(`Failed to save player directory store ${targetPath}:`, error)
+		})
+	return directoryWriteChain
+}
+
+const savePlayerDirectory = () => {
+	if (!shouldPersistStores()) return
+
+	directorySaveDirty = true
+	if (directorySaveTimer) return
+
+	directorySaveTimer = setTimeout(() => {
+		directorySaveTimer = null
+		void enqueuePlayerDirectoryWrite()
+	}, DIRECTORY_SAVE_DEBOUNCE_MS)
+	directorySaveTimer.unref?.()
+}
+
+export const flushPlayerDirectoryPersistence = async (): Promise<void> => {
+	if (directorySaveTimer) {
+		clearTimeout(directorySaveTimer)
+		directorySaveTimer = null
+	}
+	await enqueuePlayerDirectoryWrite()
+	await Promise.all([directoryWriteChain, banWriteChain])
 }
 
 loadBans()
@@ -318,7 +358,6 @@ export const getPlayerDirectorySnapshot = () => {
 		entry.lastLobbyCode = active.client.lobby?.code ?? null
 		entry.lastSeenAt = nowIso()
 		addNameToEntry(entry, active.client.username)
-		syncEntryBanState(entry)
 	}
 
 	for (const ban of bannedIps.values()) {
@@ -335,6 +374,11 @@ export const getPlayerDirectorySnapshot = () => {
 }
 
 export const resetPlayerDirectoryForTests = () => {
+	if (directorySaveTimer) {
+		clearTimeout(directorySaveTimer)
+		directorySaveTimer = null
+	}
+	directorySaveDirty = false
 	entriesByIp.clear()
 	activeConnections.clear()
 	bannedIps.clear()

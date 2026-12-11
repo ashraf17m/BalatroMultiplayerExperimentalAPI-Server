@@ -8,7 +8,7 @@ import { SYNC_ROUTES } from './routeDescriptors/sync.js'
 import { TEAM_SERVER_ROUTES } from './routeDescriptors/team.js'
 import {
 	isUtilityServerAction,
-	sendProtocolV2EnvelopeOrUtilityAction,
+	sendProtocolV2EnvelopeAction,
 } from './serverEnvelope.js'
 import {
 	type ProtocolServerActionForRouteSpecs,
@@ -26,49 +26,49 @@ import {
 } from './serverSend/utility.js'
 export { type LegacyOnlyServerAction, sendUtilityServerAction }
 
-export type CoopSaveProtocolServerAction =
+type CoopSaveProtocolServerAction =
 	ProtocolServerActionForRouteSpecs<typeof COOP_SAVE_SERVER_ROUTES>
 export const sendCoopSaveServerAction: (
 	client: ProtocolV2CapableClient,
 	action: CoopSaveProtocolServerAction,
 ) => void = sendProtocolServerAction
 
-export type EndgameProtocolServerAction =
+type EndgameProtocolServerAction =
 	ProtocolServerActionForRouteSpecs<typeof ENDGAME_SERVER_ROUTES>
 export const sendEndgameServerAction: (
 	client: ProtocolV2CapableClient,
 	action: EndgameProtocolServerAction,
 ) => void = sendProtocolServerAction
 
-export type FeatureProtocolServerAction =
+type FeatureProtocolServerAction =
 	ProtocolServerActionForRouteSpecs<typeof FEATURE_SERVER_ROUTES>
 export const sendFeatureServerAction: (
 	client: ProtocolV2CapableClient,
 	action: FeatureProtocolServerAction,
 ) => void = sendProtocolServerAction
 
-export type LobbyProtocolServerAction =
+type LobbyProtocolServerAction =
 	ProtocolServerActionForRouteSpecs<typeof LOBBY_SERVER_ROUTES>
 export const sendLobbyServerAction: (
 	client: ProtocolV2CapableClient,
 	action: LobbyProtocolServerAction,
 ) => void = sendProtocolServerAction
 
-export type MatchProtocolServerAction =
+type MatchProtocolServerAction =
 	ProtocolServerActionForRouteSpecs<typeof MATCH_SERVER_ROUTES>
 export const sendMatchServerAction: (
 	client: ProtocolV2CapableClient,
 	action: MatchProtocolServerAction,
 ) => void = sendProtocolServerAction
 
-export type SyncProtocolServerAction =
+type SyncProtocolServerAction =
 	ProtocolServerActionForRouteSpecs<typeof SYNC_ROUTES>
 export const sendSyncServerAction: (
 	client: ProtocolV2CapableClient,
 	action: SyncProtocolServerAction,
 ) => void = sendProtocolServerAction
 
-export type TeamProtocolServerAction =
+type TeamProtocolServerAction =
 	ProtocolServerActionForRouteSpecs<typeof TEAM_SERVER_ROUTES>
 export const sendTeamServerAction: (
 	client: ProtocolV2CapableClient,
@@ -84,5 +84,5 @@ export const sendServerAction = (
 		return
 	}
 
-	sendProtocolV2EnvelopeOrUtilityAction(client, action as ActionServerToClient)
+	sendProtocolV2EnvelopeAction(client, action as ActionServerToClient)
 }

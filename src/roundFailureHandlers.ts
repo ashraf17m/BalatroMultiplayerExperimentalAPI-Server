@@ -4,6 +4,8 @@ import { loseClientLife } from './clientState.js'
 import type Lobby from './Lobby.js'
 import {
 	buildLobbyAnteTimerAction,
+	lobbyHasLocalAnteTimerModifier,
+	lobbyHasPvpTimerModifier,
 } from './lobbyAnteTimer.js'
 import { isPlayerReadyForPvpBlind } from './blindRules.js'
 import {
@@ -13,6 +15,7 @@ import {
 	markDuelByeResult,
 } from './lobbyDuelCoordinator.js'
 import { broadcastLobbyMatchAndSpectatorsAction } from './lobbyBroadcasts.js'
+import { broadcastLobbyPlayerState } from './lobbyPlayerState/broadcasts.js'
 import { loseLobbyTeamLife } from './lobbyPlayerState/lives.js'
 import { getLobbyActivePlayers } from './lobbyPlayerState/queries.js'
 import {
@@ -63,17 +66,19 @@ const resolveTeamRoundFailure = (
 	)
 }
 
-const resolveTeamSpeedlatroTimeout = (
+const resolveTeamLocalTimeout = (
 	lobby: ActiveRoundFailureLobby,
 	client: Client,
+	reason: 'speedlatro_client_timeout' | 'ante_timer_expired',
+	traceEvent: 'speedlatro.timeout_accepted' | 'ante_timer.local_timeout_accepted',
 ) => {
 	const teamId = client.team ?? 1
 	const remainingLives = loseTeamLifeAndResolveGameOver(
 		lobby,
 		teamId,
-		'speedlatro_client_timeout',
+		reason,
 	)
-	traceRuntimeEvent('speedlatro.timeout_accepted', {
+	traceRuntimeEvent(traceEvent, {
 		lobbyCode: lobby.code,
 		lobbyType: lobby.lobbyType,
 		playerId: client.id,
@@ -113,11 +118,14 @@ const resolveSoloTimerFailure = (
 const normalizeTimerForgivenessLimit = (value: number | undefined) =>
 	Math.max(0, value ?? 0)
 
-const resolveClientReportedSpeedlatroTimeout = (
+const resolveClientReportedLocalTimeout = (
 	lobby: ActiveRoundFailureLobby,
 	client: Client,
 ) => {
-	if (lobby.options.ruleset !== 'ruleset_mp_speedlatro') {
+	const isSpeedlatro = lobby.options.ruleset === 'ruleset_mp_speedlatro'
+	const isLocalAnteTimer =
+		lobby.options.timer === true && lobbyHasLocalAnteTimerModifier(lobby)
+	if (!isSpeedlatro && !isLocalAnteTimer) {
 		traceRuntimeEvent('speedlatro.timeout_ignored', {
 			lobbyCode: lobby.code,
 			playerId: client.id,
@@ -125,22 +133,29 @@ const resolveClientReportedSpeedlatroTimeout = (
 		})
 		return
 	}
-	if (isPlayerReadyForPvpBlind(client)) {
+	if (isPlayerReadyForPvpBlind(client) || client.coopBlindActive) {
 		traceRuntimeEvent('speedlatro.timeout_ignored', {
 			lobbyCode: lobby.code,
 			playerId: client.id,
-			reason: 'ready_for_pvp',
+			reason: client.coopBlindActive ? 'coop_blind_active' : 'ready_for_pvp',
 		})
 		return
 	}
 
+	const reason = isSpeedlatro
+		? 'speedlatro_client_timeout'
+		: 'ante_timer_expired'
+	const traceEvent = isSpeedlatro
+		? 'speedlatro.timeout_accepted'
+		: 'ante_timer.local_timeout_accepted'
+
 	if (lobby.gameMode !== 'survival' && lobby.lobbyType === 'teams') {
-		resolveTeamSpeedlatroTimeout(lobby, client)
+		resolveTeamLocalTimeout(lobby, client, reason, traceEvent)
 		return
 	}
 
-	loseClientLife(client, 'speedlatro_client_timeout')
-	traceRuntimeEvent('speedlatro.timeout_accepted', {
+	loseClientLife(client, reason)
+	traceRuntimeEvent(traceEvent, {
 		lobbyCode: lobby.code,
 		lobbyType: lobby.lobbyType,
 		playerId: client.id,
@@ -287,7 +302,7 @@ export const failTimerAction = (client: Client) => {
 	if (expireLobbyAnteTimer(lobby)) {
 		return
 	}
-	resolveClientReportedSpeedlatroTimeout(lobby, client)
+	resolveClientReportedLocalTimeout(lobby, client)
 }
 
 const getHeadToHeadPvPTimerOpponent = (
@@ -317,12 +332,60 @@ const getHeadToHeadPvPTimerOpponent = (
 	return bothPlayersAreInActivePvpBlind ? opponent : null
 }
 
+const isActiveGroupPvpTimerTimeout = (
+	lobby: ActiveRoundFailureLobby,
+	client: Client,
+) =>
+	lobby.isInGame &&
+	!isHeadToHeadLobbyType(lobby.lobbyType) &&
+	lobby.options.timer === true &&
+	lobbyHasPvpTimerModifier(lobby) &&
+	client.activeBlindStarted &&
+	!client.coopBlindActive &&
+	client.activeBlindKind === 'pvp' &&
+	!client.pvpTimedOut &&
+	!isDuelByePlayer(lobby, client)
+
 export const failPvPTimerAction = (client: Client) => {
 	const lobby = getActiveRoundFailureLobby(client)
 	if (!lobby) return
 
 	const opponent = getHeadToHeadPvPTimerOpponent(lobby, client)
-	if (!opponent) {
+	if (opponent) {
+		const previousLives = client.lives
+		loseClientLife(client, 'pvp_result')
+		if (client.lives === previousLives) {
+			traceRuntimeEvent('pvp_timer.fail_ignored', {
+				lobbyCode: lobby.code,
+				playerId: client.id,
+				reason: 'life_loss_blocked',
+			})
+			return
+		}
+
+		if (resolveSoloEliminations(lobby, { deferDuelPairing: true })) {
+			return
+		}
+
+		for (const player of [client, opponent]) {
+			clearPlayerFirstReadyState(player)
+			clearPlayerActiveBlindState(player)
+		}
+
+		sendMatchServerAction(opponent, {
+			action: 'endPvP',
+			lost: false,
+			pvpTimerLost: true,
+		})
+		sendMatchServerAction(client, {
+			action: 'endPvP',
+			lost: true,
+			pvpTimerLost: true,
+		})
+		return
+	}
+
+	if (!isActiveGroupPvpTimerTimeout(lobby, client)) {
 		traceRuntimeEvent('pvp_timer.fail_ignored', {
 			lobbyCode: lobby.code,
 			lobbyType: lobby.lobbyType,
@@ -332,34 +395,8 @@ export const failPvPTimerAction = (client: Client) => {
 		return
 	}
 
-	const previousLives = client.lives
-	loseClientLife(client, 'pvp_result')
-	if (client.lives === previousLives) {
-		traceRuntimeEvent('pvp_timer.fail_ignored', {
-			lobbyCode: lobby.code,
-			playerId: client.id,
-			reason: 'life_loss_blocked',
-		})
-		return
-	}
-
-	if (resolveSoloEliminations(lobby, { deferDuelPairing: true })) {
-		return
-	}
-
-	for (const player of [client, opponent]) {
-		clearPlayerFirstReadyState(player)
-		clearPlayerActiveBlindState(player)
-	}
-
-	sendMatchServerAction(opponent, {
-		action: 'endPvP',
-		lost: false,
-		pvpTimerLost: true,
-	})
-	sendMatchServerAction(client, {
-		action: 'endPvP',
-		lost: true,
-		pvpTimerLost: true,
-	})
+	client.pvpTimedOut = true
+	client.handsLeft = 0
+	broadcastLobbyPlayerState(lobby, client)
+	reconcileActiveMatchState(lobby)
 }

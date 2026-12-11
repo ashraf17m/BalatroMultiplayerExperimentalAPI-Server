@@ -19,9 +19,7 @@ export const createRecordedClient = (): RecordedClient => {
 	const sentActions: ActionServerToClient[] = []
 	const sentEnvelopes: ProtocolV2Envelope[] = []
 	const client = new Client(
-		{},
 		'127.0.0.1',
-		12345,
 		(action) => sentActions.push(action),
 		(envelope) => sentEnvelopes.push(envelope),
 	) as RecordedClient

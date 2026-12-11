@@ -3,7 +3,7 @@ import type { LifeLossReason } from './actionServerMatch.js'
 import type { ActionEnemyLocation } from './actions.js'
 import {
 	broadcastLobbyAction,
-	broadcastLobbyMatchAction,
+	broadcastLobbyMatchAndSpectatorsAction,
 	broadcastLobbyPlayerUpdated,
 } from './lobbyBroadcasts.js'
 import { broadcastLobbyPlayerState } from './lobbyPlayerState/broadcasts.js'
@@ -40,7 +40,7 @@ export const setClientLocation = (client: Client, location: string) => {
 				type: 'ENEMY_LOCATION',
 				data: { location: client.location },
 			})
-			broadcastLobbyMatchAction(lobby, action)
+			broadcastLobbyMatchAndSpectatorsAction(lobby, action)
 		}
 		return
 	}

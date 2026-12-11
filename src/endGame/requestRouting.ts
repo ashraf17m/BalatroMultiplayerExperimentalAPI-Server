@@ -1,5 +1,5 @@
 import type Client from '../Client.js'
-import { getEnemies } from '../lobbyPlayerState/queries.js'
+import { getEndGameRequestTargets } from '../lobbyPlayerState/queries.js'
 import { traceRuntimeEvent } from '../runtimeTrace.js'
 
 type ClientLobby = NonNullable<Client['lobby']>
@@ -70,21 +70,21 @@ export const requestEndGameSnapshot = <TSnapshot>({
 		}
 
 		const target = lobby.getPlayer(targetPlayerId)
-		if (target) {
+		if (target && !target.isSpectator) {
 			traceEndGame('end_game.request_relay', client, traceKind, lobby, {
 				targetPlayerId,
 			})
 			sendTargetRequest(target, client)
 		} else {
 			traceEndGame('end_game.request_blocked', client, traceKind, lobby, {
-				reason: 'target_not_found',
+				reason: target ? 'target_is_spectator' : 'target_not_found',
 				targetPlayerId,
 			})
 		}
 		return
 	}
 
-	const [, enemies] = getEnemies(client)
+	const enemies = getEndGameRequestTargets(lobby, client)
 	traceEndGame('end_game.request_broadcast', client, traceKind, lobby, {
 		targetCount: enemies.length,
 	})

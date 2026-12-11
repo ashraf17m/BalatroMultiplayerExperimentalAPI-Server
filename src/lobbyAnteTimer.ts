@@ -178,6 +178,34 @@ export class LobbyAnteTimerState {
 		this.consumeForgiveness(this.forgivenTimeoutsByTeamId, teamId, limit)
 }
 
+const LOCAL_ANTE_TIMER_MODIFIERS = new Set([
+	'pressure_timer',
+	'pressure_timer_plus',
+	'no_animation_timer',
+])
+
+const PVP_TIMER_MODIFIER = 'pvp_timer'
+
+const hasLobbyModifierLayer = (
+	lobby: Lobby,
+	predicate: (modifier: string) => boolean,
+) =>
+	String(lobby.options.modifier_layers ?? '')
+		.split(',')
+		.map((modifier) => modifier.trim())
+		.some(predicate)
+
+export const lobbyHasLocalAnteTimerModifier = (lobby: Lobby) =>
+	hasLobbyModifierLayer(lobby, (modifier) =>
+		LOCAL_ANTE_TIMER_MODIFIERS.has(modifier),
+	)
+
+export const lobbyHasPvpTimerModifier = (lobby: Lobby) =>
+	hasLobbyModifierLayer(lobby, (modifier) => modifier === PVP_TIMER_MODIFIER)
+
+export const lobbyHasLocalTimerModifier = (lobby: Lobby) =>
+	lobbyHasLocalAnteTimerModifier(lobby) || lobbyHasPvpTimerModifier(lobby)
+
 const getLobbyAnteTimerSyncState = (lobby: Lobby) => {
 	return lobby.anteTimer.getSyncState()
 }

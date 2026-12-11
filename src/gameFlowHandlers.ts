@@ -111,10 +111,10 @@ export const startGameAction = (client: Client) => {
 	setLobbyPlayersLives(lobby, lives)
 	lobby.startMatchReplay()
 
-	for (const player of lobby.getPlayers()) {
-		if (player.isSpectator) {
-			const firstActive = lobby.getPlayers().find((p) => !p.isSpectator)
-			if (firstActive) {
+	const firstActive = lobby.getPlayers().find((p) => !p.isSpectator)
+	if (firstActive) {
+		for (const player of lobby.getPlayers()) {
+			if (player.isSpectator) {
 				lobby.spectatorTargets.set(player.id, firstActive.id)
 				sendFeatureServerAction(
 					player,

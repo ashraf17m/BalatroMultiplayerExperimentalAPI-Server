@@ -3,8 +3,8 @@ import type Client from './Client.js'
 import type { InsaneInt } from './InsaneInt.js'
 import {
 	buildTeamScoreSnapshot,
+	createScoreBeatsRuleTargetPredicate,
 	highestScore,
-	scoreBeatsRuleTarget,
 } from './blindScoring.js'
 import {
 	didDuelByeBeatBlindTarget,
@@ -76,11 +76,14 @@ const resolveWinningTeams = (
 	}
 
 	if (scoreRule !== 'highest') {
-		const scores = Array.from(teamScores.values())
+		const beatsTarget = createScoreBeatsRuleTargetPredicate(
+			Array.from(teamScores.values()),
+			scoreRule,
+		)
 
 		const winningTeamIds = new Set<number>()
 		for (const [teamId, teamScore] of teamScores.entries()) {
-			if (scoreBeatsRuleTarget(teamScore, scores, scoreRule)) {
+			if (beatsTarget(teamScore)) {
 				winningTeamIds.add(teamId)
 			}
 		}
@@ -106,13 +109,17 @@ const resolveWinningTeams = (
 	return splitPlayersByWinningTeams(players, winningTeamIds)
 }
 
-const resolveWinningPlayers = (
+const resolveWinningPlayersByScore = (
 	lobby: Lobby,
 	players: Client[],
 	scoreRule: PvpScoreRule,
+	totalPlayerCount: number,
 ) => {
 	if (scoreRule === 'custom') {
-		const winnerCount = getLobbyCustomWinnerCount(lobby.options, players.length)
+		const winnerCount = getLobbyCustomWinnerCount(
+			lobby.options,
+			totalPlayerCount,
+		)
 		const winningScore = getCustomWinningScore(
 			players,
 			(player) => player.score,
@@ -129,14 +136,20 @@ const resolveWinningPlayers = (
 	}
 
 	if (scoreRule !== 'highest') {
-		const scores = players.map((player) => player.score)
+		const beatsTarget = createScoreBeatsRuleTargetPredicate(
+			players.map((player) => player.score),
+			scoreRule,
+		)
 
-		let winners = players.filter((player) =>
-			scoreBeatsRuleTarget(player.score, scores, scoreRule),
-		)
-		let losers = players.filter(
-			(player) => !scoreBeatsRuleTarget(player.score, scores, scoreRule),
-		)
+		let winners: Client[] = []
+		let losers: Client[] = []
+		for (const player of players) {
+			if (beatsTarget(player.score)) {
+				winners.push(player)
+			} else {
+				losers.push(player)
+			}
+		}
 
 		if (winners.length === 0) {
 			const maxScore = highestScore(players.map((player) => player.score))
@@ -154,7 +167,41 @@ const resolveWinningPlayers = (
 	}
 }
 
+const resolveWinningPlayers = (
+	lobby: Lobby,
+	players: Client[],
+	scoreRule: PvpScoreRule,
+) => {
+	const timedOutPlayers = players.filter((player) => player.pvpTimedOut)
+	const eligiblePlayers = players.filter((player) => !player.pvpTimedOut)
+	if (timedOutPlayers.length === 0 || eligiblePlayers.length === 0) {
+		return resolveWinningPlayersByScore(
+			lobby,
+			players,
+			scoreRule,
+			players.length,
+		)
+	}
+
+	const result = resolveWinningPlayersByScore(
+		lobby,
+		eligiblePlayers,
+		scoreRule,
+		players.length,
+	)
+	return {
+		winners: result.winners,
+		losers: [...result.losers, ...timedOutPlayers],
+	}
+}
+
 const resolveDuelPair = (left: Client, right: Client) => {
+	if (left.pvpTimedOut !== right.pvpTimedOut) {
+		return left.pvpTimedOut
+			? { winners: [right], losers: [left] }
+			: { winners: [left], losers: [right] }
+	}
+
 	if (left.score.equalTo(right.score)) {
 		return { winners: [left, right], losers: [] }
 	}

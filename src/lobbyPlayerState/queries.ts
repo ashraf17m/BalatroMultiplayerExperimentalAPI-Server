@@ -21,6 +21,18 @@ export const getEnemies = (
 	return [lobby, enemies]
 }
 
+export const getEndGameRequestTargets = (
+	lobby: Lobby,
+	client: Client,
+): Client[] => {
+	const candidates = lobby.isInGame
+		? getLobbyActivePlayers(lobby)
+		: lobby.getPlayers()
+	return candidates.filter(
+		(player) => player.id !== client.id && !player.isSpectator,
+	)
+}
+
 export const isPlayerExcludedFromActiveMatch = (
 	lobby: Lobby,
 	player: Pick<Client, 'isInMatch'>,

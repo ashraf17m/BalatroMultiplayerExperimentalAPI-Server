@@ -869,7 +869,6 @@ const handleDashboardRequest = async (
 }
 
 export type MonitorDashboardServer = {
-	host: string
 	port: number
 	handleConnection: (socket: Socket, initialData?: Buffer) => void
 	listen: () => void
@@ -892,7 +891,6 @@ export const createMonitorDashboardServer = (): MonitorDashboardServer | null =>
 	const server = createServer(handleDashboardRequest)
 
 	return {
-		host,
 		port,
 		handleConnection(socket, initialData) {
 			if (initialData) {

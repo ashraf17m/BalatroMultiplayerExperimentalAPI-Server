@@ -9,7 +9,6 @@ import {
 	setDuelByeBlindTarget,
 } from './lobbyDuelCoordinator.js'
 import { broadcastLobbyPlayerState } from './lobbyPlayerState/broadcasts.js'
-import { getEnemies } from './lobbyPlayerState/queries.js'
 import { reconcileActiveMatchState } from './matchResolution.js'
 import { sendSystemError } from './protocol/v2/index.js'
 import { handleTeamCoopBlindPlayHand } from './teamBlindFlowHandlers.js'
@@ -17,31 +16,18 @@ import { handleTeamCoopBlindPlayHand } from './teamBlindFlowHandlers.js'
 const normalizeHandsLeft = (handsLeft: number) =>
 	Math.max(0, Math.floor(handsLeft))
 
-const hasValidOptionalBlindTarget = (
-	blindTarget: ActionHandlerArgs<ActionPlayHand>['blindTarget'],
-) =>
-	blindTarget === undefined ||
-	(typeof blindTarget === 'string' &&
-		parseFiniteInsaneInt(blindTarget) !== null)
-
-const parseOptionalBlindTarget = (
-	blindTarget: ActionHandlerArgs<ActionPlayHand>['blindTarget'],
-) => typeof blindTarget === 'string'
-	? parseFiniteInsaneInt(blindTarget)
-	: null
-
 export const playHandAction = (
 	{ handsLeft, score, blindTarget }: ActionHandlerArgs<ActionPlayHand>,
 	client: Client,
 ) => {
-	const [lobby] = getEnemies(client)
+	const lobby = client.lobby
 
 	if (lobby === null) {
 		sendSystemError(client, 'You are not in an active match.')
 		return
 	}
 
-	if (!lobby.isInGame || !client.isInMatch) {
+	if (!lobby.isInGame || !client.isInMatch || client.pvpTimedOut) {
 		return
 	}
 
@@ -55,14 +41,16 @@ export const playHandAction = (
 		return
 	}
 
-	if (!hasValidOptionalBlindTarget(blindTarget)) {
+	const parsedBlindTarget = typeof blindTarget === 'string'
+		? parseFiniteInsaneInt(blindTarget)
+		: null
+	if (blindTarget !== undefined && !parsedBlindTarget) {
 		sendSystemError(client, 'Invalid blind target.')
 		return
 	}
 
 	client.score = parsedScore
 	client.handsLeft = normalizeHandsLeft(handsLeft)
-	const parsedBlindTarget = parseOptionalBlindTarget(blindTarget)
 	if (parsedBlindTarget) {
 		setDuelByeBlindTarget(lobby, client, parsedBlindTarget)
 	}
@@ -86,7 +74,7 @@ export const playHandAction = (
 	})
 	broadcastLobbyPlayerState(lobby, client)
 
-	if (handleTeamCoopBlindPlayHand(blindTarget, client)) {
+	if (handleTeamCoopBlindPlayHand(parsedBlindTarget, client)) {
 		return
 	}
 

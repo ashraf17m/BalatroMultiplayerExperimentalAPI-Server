@@ -152,3 +152,25 @@ test('refreshLobbyNemesisAssignments clears nemesis ids when no valid team pair 
 		assert.equal(player.nemesisPlayerId, null)
 	}
 })
+
+test('refreshLobbyNemesisAssignments preserves remaining reciprocal pairs when another player is eliminated', () => {
+	const { lobby, players } = createLobbyWithPlayers('ffa', 4)
+	players[0].nemesisPlayerId = players[1].id
+	players[1].nemesisPlayerId = players[0].id
+	players[2].nemesisPlayerId = players[3].id
+	players[3].nemesisPlayerId = players[2].id
+
+	players[0].isInMatch = false
+	refresh(lobby)
+
+	assert.equal(players[0].nemesisPlayerId, null)
+	assert.equal(players[1].nemesisPlayerId, null)
+	assert.equal(players[2].nemesisPlayerId, players[3].id)
+	assert.equal(players[3].nemesisPlayerId, players[2].id)
+
+	players[2].isInMatch = false
+	refresh(lobby)
+
+	assert.equal(players[1].nemesisPlayerId, players[3].id)
+	assert.equal(players[3].nemesisPlayerId, players[1].id)
+})

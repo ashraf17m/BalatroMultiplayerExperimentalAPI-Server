@@ -68,11 +68,11 @@ export type ActionSpectatorHistory = {
 	sleeve?: string
 	cocktail?: string
 }
-export type ActionSpectatorRequestSnapshot = {
+type ActionSpectatorRequestSnapshot = {
 	action: 'spectatorRequestSnapshot'
 	spectatorPlayerId: string
 }
-export type ActionSpectatorReceiveSnapshot = {
+type ActionSpectatorReceiveSnapshot = {
 	action: 'spectatorReceiveSnapshot'
 	targetPlayerId: string
 	snapshotData: string

@@ -50,7 +50,7 @@ export type ActionSpectatorActionStreamRequest = {
 export type ActionMatchReplayCheckpointRequest = {
 	action: 'matchReplayCheckpoint'
 	stepIndex: number
-	position: 'initial' | 'before_action'
+	position: 'initial' | 'before_action' | 'after_action'
 	snapshotData: string
 }
 

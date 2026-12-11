@@ -10,7 +10,11 @@ import {
 	clearPendingBlindReadyState,
 	clearPlayerBlindPreviewState,
 } from './playerState.js'
-import { sendMatchServerAction, sendSystemError } from './protocol/v2/index.js'
+import {
+	broadcastProtocolV2Action,
+	sendMatchServerAction,
+	sendSystemError,
+} from './protocol/v2/index.js'
 import { GLOBAL_COOP_SYNC_GROUP_ID } from './sharedSyncGroups.js'
 
 const BOSS_REROLL_LOCK_TIMEOUT_MS = 4000
@@ -63,9 +67,7 @@ const broadcastCoopBossBlind = (
 	players: readonly Client[],
 	action: Parameters<typeof sendMatchServerAction>[1],
 ) => {
-	for (const player of players) {
-		sendMatchServerAction(player, action)
-	}
+	broadcastProtocolV2Action(players, action)
 }
 
 const sendExistingBossBlind = (

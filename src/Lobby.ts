@@ -30,7 +30,6 @@ type EndGameSnapshot = {
 export type PendingLobbyJoinRequest = {
 	requestId: string
 	client: Client
-	createdAt: number
 	expiresAt: number
 	timeout?: ReturnType<typeof setTimeout>
 }
@@ -62,8 +61,6 @@ class Lobby {
 	spectatorTargets = new Map<string, string>()
 	/** Last time each spectator asked the target for a live snapshot (rate limit) */
 	spectatorSnapshotRequestAt = new Map<string, number>()
-	/** Buffer of recent actions streamed by players (capped at 2000 per player) */
-	private playerActionLogs = new Map<string, Array<{ actionData: string; stepIndex: number; matchSeq: number | null }>>()
 	matchStartConfig: {
 		seed?: string
 		stake: number
@@ -74,27 +71,12 @@ class Lobby {
 	} | null = null
 	private blockedJoinRequestKeys = new Set<string>()
 
-	appendPlayerAction = (playerId: string, action: { actionData: string; stepIndex: number }) => {
+	appendPlayerAction = (playerId: string, action: { actionData: string; stepIndex: number }) =>
 		this.matchReplay.appendPlayerAction(playerId, action)
-		let log = this.playerActionLogs.get(playerId)
-		if (!log) {
-			log = []
-			this.playerActionLogs.set(playerId, log)
-		}
-		log.push({ ...action, matchSeq: this.matchReplay.currentMatchSeq })
-		if (log.length > 2000) {
-			log.shift()
-		}
-	}
-
-	getPlayerActionLog = (playerId: string): Array<{ actionData: string; stepIndex: number; matchSeq: number | null }> => {
-		return this.playerActionLogs.get(playerId) ?? []
-	}
 
 	clearSpectatorState = () => {
 		this.spectatorTargets.clear()
 		this.spectatorSnapshotRequestAt.clear()
-		this.playerActionLogs.clear()
 		this.matchStartConfig = null
 	}
 
@@ -102,7 +84,6 @@ class Lobby {
 	removeSpectatorState = (playerId: string) => {
 		this.spectatorTargets.delete(playerId)
 		this.spectatorSnapshotRequestAt.delete(playerId)
-		this.playerActionLogs.delete(playerId)
 	}
 
 	/** Drop watch mappings that point at a target that is no longer watchable. */
@@ -270,7 +251,6 @@ class Lobby {
 		const request = {
 			requestId,
 			client,
-			createdAt: Date.now(),
 			expiresAt: Date.now() + Math.max(0, timeoutMs),
 		}
 		this.pendingJoinRequests.set(requestId, request)

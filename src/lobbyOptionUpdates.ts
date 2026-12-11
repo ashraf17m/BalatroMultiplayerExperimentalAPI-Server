@@ -223,10 +223,8 @@ export const applyLobbyOptions = (
 			const normalizedGameMode = rawGamemode.replace(/^gamemode_mp_/, '')
 			if (isValidGameMode(normalizedGameMode)) {
 				lobby.gameMode = normalizedGameMode
-				normalizedOptions[key] = lobby.getClientGamemodeKey()
-			} else {
-				normalizedOptions[key] = lobby.getClientGamemodeKey()
 			}
+			normalizedOptions[key] = lobby.getClientGamemodeKey()
 			continue
 		}
 
@@ -275,6 +273,15 @@ export const applyLobbyOptions = (
 		}
 	}
 	applyDerivedLobbyTypeConstraints(lobby, normalizedOptions)
+	if (lobby.options.different_decks && lobby.options.team_card_sync) {
+		if (!lobbyTypeChanged && normalizedOptions.different_decks === undefined) {
+			lobby.setOption('different_decks', false)
+			normalizedOptions.different_decks = false
+		} else {
+			lobby.setOption('team_card_sync', false)
+			normalizedOptions.team_card_sync = false
+		}
+	}
 
 	if (shouldBroadcast) {
 		broadcastLobbyAction(lobby, {

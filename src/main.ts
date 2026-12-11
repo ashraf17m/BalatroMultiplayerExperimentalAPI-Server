@@ -1,5 +1,8 @@
 import { createServer, type Socket } from 'node:net'
-import { configureMatchReplayRecording } from './matchReplayRecorder.js'
+import {
+	configureMatchReplayRecording,
+	flushAllMatchReplayRecorders,
+} from './matchReplayRecorder.js'
 import { startAdminServer } from './admin/adminServer.js'
 import { disconnectFromLobbyAction } from './lobbyModerationHandlers.js'
 import {
@@ -8,6 +11,7 @@ import {
 	type MonitorDashboardServer,
 } from './monitor/monitorDashboard.js'
 import {
+	flushPlayerDirectoryPersistence,
 	isIpBanned,
 	normalizeIpAddress,
 	recordPlayerConnection,
@@ -18,6 +22,7 @@ import {
 	sendSystemRequestVersion,
 } from './protocol/v2/index.js'
 import {
+	flushServerLogs,
 	getServerLogPath,
 	isServerLogEnabled,
 	traceServerEvent,
@@ -204,7 +209,7 @@ server.listen(gameplayPort, host, () => {
 		)
 	}
 })
-startAdminServer(adminPort)
+const adminServer = startAdminServer(adminPort)
 if (monitorDashboard) {
 	if (monitorSharesGameplayPort) {
 		console.log(
@@ -214,3 +219,25 @@ if (monitorDashboard) {
 		monitorDashboard.listen()
 	}
 }
+
+let shuttingDown = false
+const shutdown = (signal: string) => {
+	if (shuttingDown) return
+	shuttingDown = true
+	traceServerEvent('server.shutdown', { signal })
+	server.close()
+	adminServer?.close()
+	const forceExitTimer = setTimeout(() => process.exit(0), 3000)
+	forceExitTimer.unref?.()
+	void Promise.allSettled([
+		flushPlayerDirectoryPersistence(),
+		flushAllMatchReplayRecorders(),
+		flushServerLogs(),
+	]).finally(() => {
+		clearTimeout(forceExitTimer)
+		process.exit(0)
+	})
+}
+
+process.on('SIGINT', () => shutdown('SIGINT'))
+process.on('SIGTERM', () => shutdown('SIGTERM'))

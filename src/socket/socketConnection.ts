@@ -32,7 +32,7 @@ interface SocketDisconnectContext {
 	error?: SocketConnectionError
 }
 
-export interface SocketClientControls {
+interface SocketClientControls {
 	disconnect: () => void
 }
 
@@ -87,9 +87,7 @@ export const createSocketConnectionHandler =
 		let client: Client
 		const getClientLogContext = () => ({ clientId: client.id })
 		client = new Client(
-			socket.address(),
 			socket.remoteAddress ?? 'unknown',
-			socket.remotePort,
 			createSocketActionSender(socket, getClientLogContext),
 			createSocketProtocolV2Sender(socket, getClientLogContext),
 		)

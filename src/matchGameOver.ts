@@ -44,6 +44,19 @@ const notifySpectatorsMatchEnded = (lobby: Lobby) => {
 	}
 }
 
+const cleanupLobbyAfterMatch = (
+	lobby: Lobby,
+	players: ReturnType<typeof getLobbyActivePlayers>,
+) => {
+	clearCoopSaveVoteForLobby(lobby)
+	clearDuelMatchState(lobby)
+	resetLobbyAnteTimer(lobby)
+	lobby.clearSpectatorState()
+	lobby.isInGame = false
+	clearPlayersMatchParticipation(players)
+	refreshLobbyNemesisAssignmentsForLobby(lobby)
+}
+
 export const finalizeMatchResults = (
 	lobby: Lobby,
 	players: ReturnType<typeof getLobbyActivePlayers>,
@@ -52,12 +65,6 @@ export const finalizeMatchResults = (
 		losers?: ReturnType<typeof getLobbyActivePlayers>
 	},
 ) => {
-	clearCoopSaveVoteForLobby(lobby)
-	clearDuelMatchState(lobby)
-	resetLobbyAnteTimer(lobby)
-	lobby.clearSpectatorState()
-	lobby.isInGame = false
-
 	const winners = options?.winners ?? []
 	const losers = options?.losers ?? []
 	lobby.matchReplay.finish('completed', {
@@ -65,9 +72,8 @@ export const finalizeMatchResults = (
 		loserIds: losers.map((player) => player.id),
 	})
 	recordMatchFinished(lobby, { winners, losers })
+	cleanupLobbyAfterMatch(lobby, players)
 
-	clearPlayersMatchParticipation(players)
-	refreshLobbyNemesisAssignmentsForLobby(lobby)
 	const winnerAction = shouldSendAloneOutcome(players, winners, losers)
 		? 'aloneGame'
 		: 'winGame'
@@ -88,19 +94,12 @@ export const finalizeMatchAbandoned = (
 	lobby: Lobby,
 	remainingPlayers: ReturnType<typeof getLobbyActivePlayers>,
 ) => {
-	clearCoopSaveVoteForLobby(lobby)
-	clearDuelMatchState(lobby)
-	resetLobbyAnteTimer(lobby)
-	lobby.clearSpectatorState()
-	lobby.isInGame = false
-
 	lobby.matchReplay.finish('abandoned', {
 		remainingPlayerIds: remainingPlayers.map((player) => player.id),
 	})
 	recordMatchAbandoned(lobby, { remaining: remainingPlayers })
+	cleanupLobbyAfterMatch(lobby, remainingPlayers)
 
-	clearPlayersMatchParticipation(remainingPlayers)
-	refreshLobbyNemesisAssignmentsForLobby(lobby)
 	for (const player of remainingPlayers) {
 		sendEndgameServerAction(player, { action: 'aloneGame' })
 	}
@@ -275,24 +274,9 @@ export const resolveTeamsGameOver = (
 			sendEndgameServerAction(player, { action: 'loseGame' })
 		}
 
-		const remainingAliveTeams = getAliveTeamIds(lobby)
-		if (remainingAliveTeams.size <= 1) {
-			const winningTeamId = Array.from(remainingAliveTeams)[0]
-			finalizeMatchResults(lobby, players, {
-				winners: players.filter(
-					(player) => (player.team ?? 1) === winningTeamId,
-				),
-				losers: players.filter(
-					(player) =>
-						!teamPlayers.some((teamPlayer) => teamPlayer.id === player.id) &&
-						(player.team ?? 1) !== winningTeamId,
-				),
-			})
-		}
-
-		if (lobby.isInGame) {
-			broadcastLobbyInfo(lobby)
-		}
+		// >= 2 teams had teamLives > 0 before clearing this already-eliminated team,
+		// so at least 2 teams remain alive and the match stays active.
+		broadcastLobbyInfo(lobby)
 		return true
 	}
 

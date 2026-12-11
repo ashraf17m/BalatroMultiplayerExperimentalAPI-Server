@@ -2,7 +2,7 @@ const LOBBY_TYPES = ['1v1', 'ffa', 'teams', 'duels', 'coop'] as const
 export type LobbyType = (typeof LOBBY_TYPES)[number]
 
 export const DEFAULT_LOBBY_TYPE: LobbyType = 'ffa'
-export const COOP_LOBBY_TYPE: LobbyType = 'coop'
+const COOP_LOBBY_TYPE: LobbyType = 'coop'
 
 export const isValidLobbyType = (value: string): value is LobbyType =>
 	LOBBY_TYPES.includes(value as LobbyType)

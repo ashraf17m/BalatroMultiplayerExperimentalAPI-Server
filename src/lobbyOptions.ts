@@ -57,7 +57,7 @@ export interface LobbyOptions {
 	[key: string]: string | number | boolean | undefined
 }
 
-export const PVP_SCORE_RULES = [
+const PVP_SCORE_RULES = [
 	'highest',
 	'average',
 	'median',
@@ -67,19 +67,19 @@ export const PVP_SCORE_RULES = [
 
 export type PvpScoreRule = (typeof PVP_SCORE_RULES)[number]
 
-export const TIMER_OWNERSHIP_MODES = ['anyone', 'host'] as const
+const TIMER_OWNERSHIP_MODES = ['anyone', 'host'] as const
 
-export type TimerOwnership = (typeof TIMER_OWNERSHIP_MODES)[number]
+type TimerOwnership = (typeof TIMER_OWNERSHIP_MODES)[number]
 
 const TIMER_OWNERSHIP_SET = new Set<string>(TIMER_OWNERSHIP_MODES)
 
 const PVP_SCORE_RULE_SET = new Set<string>(PVP_SCORE_RULES)
 
-export const isValidPvpScoreRule = (
+const isValidPvpScoreRule = (
 	value: string | undefined,
 ): value is PvpScoreRule => !!value && PVP_SCORE_RULE_SET.has(value)
 
-export const isValidTimerOwnership = (
+const isValidTimerOwnership = (
 	value: string | undefined,
 ): value is TimerOwnership => !!value && TIMER_OWNERSHIP_SET.has(value)
 

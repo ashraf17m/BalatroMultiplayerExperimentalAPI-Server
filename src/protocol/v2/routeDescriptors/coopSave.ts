@@ -7,7 +7,7 @@ import {
 	serverState,
 } from './shared.js'
 
-export const COOP_SAVE_CLIENT_ROUTES = [
+const COOP_SAVE_CLIENT_ROUTES = [
 	['saveCoopRun', 'save'],
 	['resumeCoopSave', 'resume'],
 ] as const satisfies readonly ActionRouteSpec[]

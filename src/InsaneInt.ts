@@ -302,7 +302,6 @@ export class InsaneInt {
 
 		if (startingECount > other.startingECount) {
 			exponent -= other.exponent / 10 ** (startingECount - other.startingECount)
-			startingECount = this.startingECount
 		} else if (startingECount < other.startingECount) {
 			exponent =
 				exponent / 10 ** (other.startingECount - startingECount) -

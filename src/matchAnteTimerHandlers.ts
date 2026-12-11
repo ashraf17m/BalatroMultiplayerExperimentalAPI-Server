@@ -7,6 +7,7 @@ import { isPlayerReadyForPvpBlind } from './blindRules.js'
 import {
 	buildLobbyAnteTimerAction,
 	getLobbyAnteTimerStartTime,
+	lobbyHasLocalTimerModifier,
 } from './lobbyAnteTimer.js'
 import { broadcastLobbyMatchAndSpectatorsAction } from './lobbyBroadcasts.js'
 import { getEnemies } from './lobbyPlayerState/queries.js'
@@ -19,24 +20,11 @@ type AnteTimerIntent = {
 	localTimer?: boolean
 }
 
-const LOCAL_TIMER_MODIFIERS = new Set([
-	'pressure_timer',
-	'pressure_timer_plus',
-	'no_animation_timer',
-	'pvp_timer',
-])
-
 const isHostOnlyTimer = (lobby: NonNullable<Client['lobby']>) =>
 	lobby.options.timer_ownership === 'host'
 
 const isLobbyTimerOwner = (client: Client) =>
 	!!client.lobby && client.id === client.lobby.ownerId
-
-const lobbyHasLocalTimerModifier = (lobby: NonNullable<Client['lobby']>) =>
-	String(lobby.options.modifier_layers ?? '')
-		.split(',')
-		.map((modifier) => modifier.trim())
-		.some((modifier) => LOCAL_TIMER_MODIFIERS.has(modifier))
 
 const sendAnteTimerAction = (
 	lobby: NonNullable<Client['lobby']>,
@@ -50,12 +38,7 @@ const relayLocalTimerAction = (
 	lobby: NonNullable<Client['lobby']>,
 	enemies: Client[],
 	action: AnteTimerMatchAction,
-	localTimer: boolean,
 ) => {
-	if (!localTimer || !lobbyHasLocalTimerModifier(lobby)) {
-		return false
-	}
-
 	broadcastLobbyMatchAndSpectatorsAction(lobby, action, {
 		excludedPlayerId: client.id,
 	})
@@ -158,120 +141,79 @@ const buildAnteTimerTraceFields = (
 	time,
 })
 
-export const startAnteTimerAction = (
+const handleAnteTimerAction = (
 	client: Client,
-	intent: AnteTimerIntent = {},
+	intent: AnteTimerIntent,
+	mode: 'start' | 'pause',
 ) => {
-	const [lobby, enemies] = getEnemies(client)
+	const lobby = client.lobby
+	const isStart = mode === 'start'
 	if (!lobby || lobby.options.timer !== true) {
-		traceRuntimeEvent('ante_timer.start_ignored', {
+		traceRuntimeEvent(isStart ? 'ante_timer.start_ignored' : 'ante_timer.pause_ignored', {
 			playerId: client.id,
 			reason: lobby ? 'timer_disabled' : 'no_lobby',
 		})
 		return
 	}
 
+	const actionName = isStart ? 'startAnteTimer' : 'pauseAnteTimer'
 	if (
-		relayLocalTimerAction(
-			client,
-			lobby,
-			enemies,
-			{ action: 'startAnteTimer' },
-			intent.localTimer === true,
-		)
+		intent.localTimer === true &&
+		lobbyHasLocalTimerModifier(lobby) &&
+		relayLocalTimerAction(client, lobby, getEnemies(client)[1], { action: actionName })
 	) {
 		return
 	}
 
-	if (
-		!isHeadToHeadLobbyType(lobby.lobbyType) &&
-		!canClientStartGroupAnteTimer(client)
-	) {
-		traceRuntimeEvent('ante_timer.start_ignored', {
-			...buildLobbyTimerTraceFields(client, lobby),
-			reason:
-				isHostOnlyTimer(lobby) && !isLobbyTimerOwner(client)
-					? 'timer_not_host'
-					: 'not_ready_or_not_controller',
-		})
-		return
-	}
-
-	if (
-		isHeadToHeadLobbyType(lobby.lobbyType) &&
-		!isClientReadyForAnteTimer(client)
-	) {
-		traceRuntimeEvent('ante_timer.start_ignored', {
+	if (!isHeadToHeadLobbyType(lobby.lobbyType)) {
+		const allowed = isStart
+			? canClientStartGroupAnteTimer(client)
+			: canClientPauseGroupAnteTimer(client)
+		if (!allowed) {
+			traceRuntimeEvent(isStart ? 'ante_timer.start_ignored' : 'ante_timer.pause_ignored', {
+				...buildLobbyTimerTraceFields(client, lobby),
+				reason:
+					isHostOnlyTimer(lobby) && !isLobbyTimerOwner(client)
+						? 'timer_not_host'
+						: isStart
+							? 'not_ready_or_not_controller'
+							: 'not_controller',
+			})
+			return
+		}
+	} else if (!isClientReadyForAnteTimer(client)) {
+		traceRuntimeEvent(isStart ? 'ante_timer.start_ignored' : 'ante_timer.pause_ignored', {
 			...buildLobbyTimerTraceFields(client, lobby),
 			reason: 'not_ready_for_pvp',
 		})
 		return
 	}
 
-	const initialSharedTime = lobby.anteTimer.lockedForAnte
-		? undefined
-		: getLobbyAnteTimerStartTime(lobby, client)
-	const normalizedTime = lobby.anteTimer.setRunning(initialSharedTime)
+	const normalizedTime = isStart
+		? lobby.anteTimer.setRunning(
+				lobby.anteTimer.lockedForAnte
+					? undefined
+					: getLobbyAnteTimerStartTime(lobby, client),
+			)
+		: lobby.anteTimer.setPaused()
 	const action = buildLobbyAnteTimerAction(lobby)
 
-	traceRuntimeEvent('ante_timer.started', buildAnteTimerTraceFields(client, lobby, normalizedTime))
+	traceRuntimeEvent(
+		isStart ? 'ante_timer.started' : 'ante_timer.paused',
+		buildAnteTimerTraceFields(client, lobby, normalizedTime),
+	)
 	sendAnteTimerAction(lobby, action)
-	scheduleAnteTimerExpiry(lobby)
+	if (isStart) {
+		scheduleAnteTimerExpiry(lobby)
+	}
 }
+
+export const startAnteTimerAction = (
+	client: Client,
+	intent: AnteTimerIntent = {},
+) => handleAnteTimerAction(client, intent, 'start')
 
 export const pauseAnteTimerAction = (
 	client: Client,
 	intent: AnteTimerIntent = {},
-) => {
-	const [lobby, enemies] = getEnemies(client)
-	if (!lobby || lobby.options.timer !== true) {
-		traceRuntimeEvent('ante_timer.pause_ignored', {
-			playerId: client.id,
-			reason: lobby ? 'timer_disabled' : 'no_lobby',
-		})
-		return
-	}
-
-	if (
-		relayLocalTimerAction(
-			client,
-			lobby,
-			enemies,
-			{ action: 'pauseAnteTimer' },
-			intent.localTimer === true,
-		)
-	) {
-		return
-	}
-
-	if (
-		!isHeadToHeadLobbyType(lobby.lobbyType) &&
-		!canClientPauseGroupAnteTimer(client)
-	) {
-		traceRuntimeEvent('ante_timer.pause_ignored', {
-			...buildLobbyTimerTraceFields(client, lobby),
-			reason:
-				isHostOnlyTimer(lobby) && !isLobbyTimerOwner(client)
-					? 'timer_not_host'
-					: 'not_controller',
-		})
-		return
-	}
-
-	if (
-		isHeadToHeadLobbyType(lobby.lobbyType) &&
-		!isClientReadyForAnteTimer(client)
-	) {
-		traceRuntimeEvent('ante_timer.pause_ignored', {
-			...buildLobbyTimerTraceFields(client, lobby),
-			reason: 'not_ready_for_pvp',
-		})
-		return
-	}
-
-	const normalizedTime = lobby.anteTimer.setPaused()
-	const action = buildLobbyAnteTimerAction(lobby)
-
-	traceRuntimeEvent('ante_timer.paused', buildAnteTimerTraceFields(client, lobby, normalizedTime))
-	sendAnteTimerAction(lobby, action)
-}
+) => handleAnteTimerAction(client, intent, 'pause')

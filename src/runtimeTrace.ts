@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync } from 'node:fs'
+import { appendFile, mkdir } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { summarizeFieldsForServerLog } from './logSummaries.js'
 
@@ -35,19 +35,60 @@ export const getServerLogPath = () =>
 		? resolve(process.env.MP_SERVER_LOG_PATH)
 		: DEFAULT_SERVER_LOG_PATH
 
-let serverLogDirectoryReady: string | undefined
+const readyServerLogDirectories = new Set<string>()
+const pendingServerLogEntries: Array<{ path: string; line: string }> = []
+let serverLogFlushScheduled = false
+let serverLogWriteChain: Promise<void> = Promise.resolve()
 
-const ensureServerLogDirectory = () => {
-	const logDirectory = dirname(getServerLogPath())
-	if (serverLogDirectoryReady === logDirectory) return
+const ensureServerLogDirectoryAsync = async (logPath: string) => {
+	const logDirectory = dirname(logPath)
+	if (readyServerLogDirectories.has(logDirectory)) return
 
-	mkdirSync(logDirectory, { recursive: true })
-	serverLogDirectoryReady = logDirectory
+	await mkdir(logDirectory, { recursive: true })
+	readyServerLogDirectories.add(logDirectory)
+}
+
+const flushPendingServerLogEntries = () => {
+	serverLogFlushScheduled = false
+	if (pendingServerLogEntries.length === 0) return
+
+	const batch = pendingServerLogEntries.splice(0)
+	serverLogWriteChain = serverLogWriteChain
+		.then(async () => {
+			let currentPath = ''
+			let chunks: string[] = []
+			for (const entry of batch) {
+				if (entry.path === currentPath) {
+					chunks.push(`${entry.line}\n`)
+					continue
+				}
+				if (currentPath && chunks.length > 0) {
+					await ensureServerLogDirectoryAsync(currentPath)
+					await appendFile(currentPath, chunks.join(''), 'utf8')
+				}
+				currentPath = entry.path
+				chunks = [`${entry.line}\n`]
+			}
+			if (currentPath && chunks.length > 0) {
+				await ensureServerLogDirectoryAsync(currentPath)
+				await appendFile(currentPath, chunks.join(''), 'utf8')
+			}
+		})
+		.catch((error) => {
+			console.warn('Failed to write server runtime log:', error)
+		})
 }
 
 const appendServerLogLine = (line: string) => {
-	ensureServerLogDirectory()
-	appendFileSync(getServerLogPath(), `${line}\n`, 'utf8')
+	pendingServerLogEntries.push({ path: getServerLogPath(), line })
+	if (serverLogFlushScheduled) return
+	serverLogFlushScheduled = true
+	queueMicrotask(flushPendingServerLogEntries)
+}
+
+export const flushServerLogs = async (): Promise<void> => {
+	flushPendingServerLogEntries()
+	await serverLogWriteChain
 }
 
 const writeServerLogLine = (line: string) => {

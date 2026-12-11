@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test, { mock } from 'node:test'
 import { InsaneInt } from '../src/InsaneInt.js'
+import { readyBlindAction } from '../src/blindReadyHandlers.js'
 import {
 	blindPreviewAction,
 	handleTeamCoopBlindPlayHand,
@@ -726,5 +727,46 @@ test('rejoining a co-op slot resolves a blind whose teammates already finished',
 		}
 	} finally {
 		clearReservedReconnectSlot(lobby, disconnectedPlayerId)
+	}
+})
+
+test('tryStartPendingGroupedBlindIfReady starts Team 2 even while Team 1 is blocked by a disconnected teammate', () => {
+	const { lobby, sender, target, outsider } = createLobbyMatch('teams', true)
+	const outsiderTwo = createRecordedClient()
+	const outsiderThree = createRecordedClient()
+	for (const player of [outsiderTwo, outsiderThree]) {
+		lobby.attachFreshClient(player)
+		player.team = 2
+		player.isInMatch = true
+		player.lives = sender.lives
+	}
+
+	readyBlindAction({ blindRow: 'Small', blindKind: 'small' }, sender)
+	readyBlindAction({ blindRow: 'Small', blindKind: 'small' }, outsider)
+	readyBlindAction({ blindRow: 'Small', blindKind: 'small' }, outsiderTwo)
+
+	mock.timers.enable({ apis: ['setTimeout'] })
+	try {
+		withMutedConsoleLog(() => {
+			disconnectFromLobbyAction(outsiderThree)
+			mock.timers.tick(RECONNECT_GRACE_PERIOD / 2)
+			disconnectFromLobbyAction(target)
+		})
+		clearSent(sender, outsider, outsiderTwo)
+
+		withMutedConsoleLog(() => {
+			mock.timers.tick(RECONNECT_GRACE_PERIOD / 2)
+		})
+
+		assert.equal(sender.coopBlindActive, false)
+		assert.equal(outsider.coopBlindActive, true)
+		assert.equal(outsiderTwo.coopBlindActive, true)
+		assertEnvelopeCountByAction(outsider, 'startBlind', 1)
+		assertEnvelopeCountByAction(outsiderTwo, 'startBlind', 1)
+		assertNoEnvelopeByAction(sender, 'startBlind')
+	} finally {
+		clearReservedReconnectSlot(lobby, target.id)
+		clearReservedReconnectSlot(lobby, outsiderThree.id)
+		mock.timers.reset()
 	}
 })

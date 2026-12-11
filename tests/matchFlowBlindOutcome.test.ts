@@ -1639,3 +1639,51 @@ test('skipAction clamps negative reported skip counts before broadcasting state'
 		skips: 0,
 	})
 })
+
+test('failTimerAction accepts pressure_timer lobbies with local timer enabled', () => {
+	const { lobby, sender, target } = createLobbyMatch('1v1', true)
+	lobby.setOption('timer', true)
+	lobby.setOption('modifier_layers', 'pressure_timer')
+	sender.ante = 2
+	clearSent(sender, target)
+
+	failTimerAction(sender)
+
+	assert.equal(sender.lives, 3)
+	assertSinglePayloadIncludes(sender, 'playerInfo', { lives: 3 })
+	assertSinglePayloadIncludes(target, 'enemyInfo', {
+		playerId: sender.id,
+		lives: 3,
+	})
+})
+
+test('failPvPTimerAction resolves FFA pvp_timer timeout and ignores late hands', () => {
+	const { lobby, sender, target, outsider } = createLobbyMatch('ffa', true)
+	outsider.isInMatch = false
+	lobby.setOption('timer', true)
+	lobby.setOption('modifier_layers', 'pvp_timer')
+	sender.activeBlindStarted = true
+	sender.activeBlindKind = 'pvp'
+	sender.handsLeft = 2
+	sender.score = InsaneInt.fromString('500')
+	target.activeBlindStarted = true
+	target.activeBlindKind = 'pvp'
+	target.handsLeft = 1
+	target.score = InsaneInt.fromString('100')
+	clearSent(sender, target)
+
+	failPvPTimerAction(sender)
+
+	assert.equal(sender.pvpTimedOut, true)
+	assert.equal(sender.handsLeft, 0)
+
+	playHandAction({ handsLeft: 1, score: '9999' }, sender)
+	assert.equal(sender.score.toString(), '500')
+
+	playHandAction({ handsLeft: 0, score: '100' }, target)
+	assertSinglePayloadIncludes(sender, 'endPvp', {
+		lost: true,
+		pvpTimerLost: true,
+	})
+	assertSinglePayloadIncludes(target, 'endPvp', { lost: false })
+})

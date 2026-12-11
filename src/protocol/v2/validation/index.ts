@@ -44,40 +44,33 @@ export const isProtocolV2EnvelopeCandidate = (
 	)
 }
 
-export const validateProtocolV2EnvelopeForDirection = (
-	value: unknown,
+export const validateProtocolV2CandidateForDirection = (
+	candidate: ProtocolV2EnvelopeCandidate,
 	direction: ProtocolV2Direction,
 ): ProtocolV2EnvelopeValidationResult => {
-	if (!isProtocolV2EnvelopeCandidate(value)) {
-		return {
-			ok: false,
-			reason: 'Message is not a protocol_v2 envelope candidate',
-		}
-	}
-
-	const candidate = value as ProtocolV2EnvelopeCandidate & {
+	const typedCandidate = candidate as ProtocolV2EnvelopeCandidate & {
 		family: string
 		action: string
 		schemaId: string
 	}
 
-	if (!isProtocolV2Family(candidate.family)) {
+	if (!isProtocolV2Family(typedCandidate.family)) {
 		return {
 			ok: false,
-			reason: `Unknown protocol_v2 family: ${candidate.family}`,
+			reason: `Unknown protocol_v2 family: ${typedCandidate.family}`,
 		}
 	}
 
 	const descriptor = findProtocolV2DescriptorForRoute(
-		candidate.family,
-		candidate.action,
-		candidate.schemaId,
+		typedCandidate.family,
+		typedCandidate.action,
+		typedCandidate.schemaId,
 		direction,
 	)
 	if (!descriptor) {
 		return {
 			ok: false,
-			reason: `Unknown protocol_v2 ${direction} route: ${candidate.family}.${candidate.action} (${candidate.schemaId})`,
+			reason: `Unknown protocol_v2 ${direction} route: ${typedCandidate.family}.${typedCandidate.action} (${typedCandidate.schemaId})`,
 		}
 	}
 
@@ -86,13 +79,13 @@ export const validateProtocolV2EnvelopeForDirection = (
 	if (descriptor.authority !== expectedAuthority) {
 		return {
 			ok: false,
-			reason: `Invalid protocol_v2 authority for ${candidate.family}.${candidate.action}: expected ${expectedAuthority}, got ${descriptor.authority}`,
+			reason: `Invalid protocol_v2 authority for ${typedCandidate.family}.${typedCandidate.action}: expected ${expectedAuthority}, got ${descriptor.authority}`,
 		}
 	}
 
 	return {
 		ok: true,
-		envelope: candidate as ProtocolV2Envelope,
+		envelope: typedCandidate as ProtocolV2Envelope,
 		descriptor,
 	}
 }

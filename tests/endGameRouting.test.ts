@@ -313,3 +313,49 @@ test('starting a new match clears stale end-game snapshots', () => {
 
 	assert.equal(lobby.getEndGameSnapshot(target.id), undefined)
 })
+
+test('spectator and eliminated clients query active participants cleanly while skipping spectators', () => {
+	const { lobby, sender, target, outsider } = createLobbyMatch()
+	const spectator = createRecordedClient()
+	const spectatorTwo = createRecordedClient()
+	lobby.attachFreshClient(spectator)
+	lobby.attachFreshClient(spectatorTwo)
+	spectator.isSpectator = true
+	spectator.role = 'spectator'
+	spectator.isInMatch = false
+	spectatorTwo.isSpectator = true
+	spectatorTwo.role = 'spectator'
+	spectatorTwo.isInMatch = false
+	// Eliminated player no longer in active match while lobby is still running
+	sender.isInMatch = false
+
+	getEndGameSummaryAction({}, spectator)
+	assertSinglePayloadEquals(target, 'getEndGameSummary', {
+		requesterPlayerId: spectator.id,
+	})
+	assertSinglePayloadEquals(outsider, 'getEndGameSummary', {
+		requesterPlayerId: spectator.id,
+	})
+	assertNoSent(spectator, spectatorTwo)
+
+	getEndGameJokersAction({ targetPlayerId: spectatorTwo.id }, spectator)
+	assertNoSent(spectatorTwo)
+
+	getEndGameJokersAction({}, sender)
+	assertSinglePayloadEquals(target, 'getEndGameJokers', {
+		requesterPlayerId: sender.id,
+	})
+	assertSinglePayloadEquals(outsider, 'getEndGameJokers', {
+		requesterPlayerId: sender.id,
+	})
+
+	lobby.isInGame = false
+	getNemesisDeckAction({}, target)
+	assertSinglePayloadEquals(sender, 'getNemesisDeck', {
+		requesterPlayerId: target.id,
+	})
+	assertSinglePayloadEquals(outsider, 'getNemesisDeck', {
+		requesterPlayerId: target.id,
+	})
+	assertNoSent(spectator, spectatorTwo)
+})

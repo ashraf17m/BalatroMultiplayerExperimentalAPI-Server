@@ -3,10 +3,12 @@ import {
 	dispatchIncomingProtocolV2Envelope,
 	isProtocolV2EnvelopeCandidate,
 	sendSystemError,
-	validateProtocolV2EnvelopeForDirection,
+	validateProtocolV2CandidateForDirection,
 } from '../protocol/v2/index.js'
 import {
 	isFullServerPayloadLogEnabled,
+	isServerConsoleLogEnabled,
+	isServerLogEnabled,
 	isVerboseServerLogEnabled,
 	traceServerEvent,
 	traceServerEventDeferred,
@@ -40,7 +42,7 @@ const handleIncomingProtocolMessage = (
 		}
 	}
 
-	const validated = validateProtocolV2EnvelopeForDirection(
+	const validated = validateProtocolV2CandidateForDirection(
 		message,
 		'client_to_server',
 	)
@@ -75,19 +77,24 @@ const isSocketMessageObject = (
 ): message is Record<string, unknown> =>
 	!!message && typeof message === 'object' && !Array.isArray(message)
 
-const isKeepAliveUtilityAction = (action: unknown) =>
-	action === 'keepAlive' || action === 'keepAliveAck'
-
-const getSocketMessageAction = (message: unknown) =>
-	isSocketMessageObject(message) ? message.action : undefined
+const isKeepAliveUtilityMessage = (
+	parsed: unknown,
+): parsed is Record<string, unknown> & { action: 'keepAlive' | 'keepAliveAck' } =>
+	isSocketMessageObject(parsed) &&
+	parsed.version === undefined &&
+	parsed.family === undefined &&
+	parsed.schemaId === undefined &&
+	parsed.payload === undefined &&
+	(parsed.action === 'keepAlive' || parsed.action === 'keepAliveAck')
 
 const buildIncomingTraceFields = (
 	rawMessage: string,
 	client: Client,
 	parsed?: unknown,
+	precomputedBytes?: number,
 ): Record<string, unknown> => {
 	const baseFields: Record<string, unknown> = {
-		bytes: Buffer.byteLength(rawMessage, 'utf8'),
+		bytes: precomputedBytes ?? Buffer.byteLength(rawMessage, 'utf8'),
 		clientId: client.id,
 		isInMatch: client.isInMatch,
 		lobbyCode: client.lobby?.code,
@@ -167,15 +174,16 @@ const maybeTraceIncomingWire = (
 	rawMessage: string,
 	client: Client,
 	parsed: unknown,
+	getIncomingBytes: () => number,
 ) => {
 	const shouldTraceIncomingWire =
 		isVerboseServerLogEnabled() &&
-		!isKeepAliveUtilityAction(getSocketMessageAction(parsed))
+		!isKeepAliveUtilityMessage(parsed)
 
 	if (shouldTraceIncomingWire) {
 		traceServerEventDeferred(
 			'socket.incoming',
-			buildIncomingTraceFields(rawMessage, client, parsed),
+			buildIncomingTraceFields(rawMessage, client, parsed, getIncomingBytes()),
 		)
 	}
 
@@ -188,27 +196,30 @@ const traceHandledProtocolMessage = (
 	message: ParsedIncomingSocketMessage,
 	descriptor: ProtocolV2RouteDescriptor,
 	alreadyTracedWire: boolean,
+	getIncomingBytes: () => number,
 ) => {
-	if (!alreadyTracedWire) {
+	if (!alreadyTracedWire && (isServerLogEnabled() || isServerConsoleLogEnabled())) {
 		traceServerEvent('socket.incoming_handled', {
-			...buildIncomingTraceFields(rawMessage, client, message),
+			...buildIncomingTraceFields(rawMessage, client, message, getIncomingBytes()),
 			route: `${String(message.family)}.${String(message.action)}`,
 		})
 	}
-	recordLobbyEvent(
-		client.lobby,
-		'client.action',
-		`${client.username} sent ${descriptor.actionName}`,
-		{
-			player: client,
-			details: {
-				action: descriptor.actionName,
-				family: descriptor.family,
-				route: `${descriptor.family}.${descriptor.action}`,
-				bytes: Buffer.byteLength(rawMessage, 'utf8'),
+	if (client.lobby) {
+		recordLobbyEvent(
+			client.lobby,
+			'client.action',
+			`${client.username} sent ${descriptor.actionName}`,
+			{
+				player: client,
+				details: {
+					action: descriptor.actionName,
+					family: descriptor.family,
+					route: `${descriptor.family}.${descriptor.action}`,
+					bytes: getIncomingBytes(),
+				},
 			},
-		},
-	)
+		)
+	}
 }
 
 const handleKeepAliveUtilityMessage = (
@@ -217,34 +228,30 @@ const handleKeepAliveUtilityMessage = (
 ) => {
 	if (action === 'keepAlive') {
 		keepAliveAction(client)
-		return true
 	}
-
-	if (action === 'keepAliveAck') {
-		return true
-	}
-
-	return false
 }
-
-const getProtocolOrUtilityOnlyError = (
-	protocolMessage: HandleIncomingProtocolMessageResult,
-) =>
-	protocolMessage.kind === 'invalid'
-		? protocolMessage.errorMessage
-		: 'Only protocol_v2 envelopes and keepAlive utility actions are supported'
 
 const dispatchParsedSocketMessage = (
 	rawMessage: string,
 	client: Client,
 	parsed: unknown,
 ) => {
-	const alreadyTracedWire = maybeTraceIncomingWire(rawMessage, client, parsed)
-	const protocolMessage = handleIncomingProtocolMessage(parsed, client)
+	let cachedIncomingBytes: number | undefined
+	const getIncomingBytes = () => {
+		if (cachedIncomingBytes === undefined) {
+			cachedIncomingBytes = Buffer.byteLength(rawMessage, 'utf8')
+		}
+		return cachedIncomingBytes
+	}
+	const alreadyTracedWire = maybeTraceIncomingWire(rawMessage, client, parsed, getIncomingBytes)
 
 	if (!isSocketMessageObject(parsed)) {
-		const errorMessage = getProtocolOrUtilityOnlyError(protocolMessage)
-		rejectIncomingSocketMessage(rawMessage, client, parsed, errorMessage)
+		rejectIncomingSocketMessage(
+			rawMessage,
+			client,
+			parsed,
+			'Only protocol_v2 envelopes and keepAlive utility actions are supported',
+		)
 		return
 	}
 
@@ -261,6 +268,12 @@ const dispatchParsedSocketMessage = (
 		return
 	}
 
+	if (isKeepAliveUtilityMessage(parsed)) {
+		handleKeepAliveUtilityMessage(action, client)
+		return
+	}
+
+	const protocolMessage = handleIncomingProtocolMessage(parsed, client)
 	const message = parsed as ParsedIncomingSocketMessage
 	if (protocolMessage.kind === 'handled') {
 		traceHandledProtocolMessage(
@@ -269,11 +282,8 @@ const dispatchParsedSocketMessage = (
 			message,
 			protocolMessage.descriptor,
 			alreadyTracedWire,
+			getIncomingBytes,
 		)
-		return
-	}
-
-	if (handleKeepAliveUtilityMessage(action, client)) {
 		return
 	}
 

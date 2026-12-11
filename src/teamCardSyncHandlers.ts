@@ -6,7 +6,10 @@ import type {
 	ActionTeamHandLevelSync,
 	ActionTeamHandLevelSyncRequest,
 } from './actions.js'
-import { sendSyncServerAction } from './protocol/v2/index.js'
+import {
+	broadcastProtocolV2Action,
+	sendSyncServerAction,
+} from './protocol/v2/index.js'
 import {
 	getActiveClientSharedSyncContext,
 	getClientSharedSyncReplayContext,
@@ -15,19 +18,15 @@ import {
 const sendTeamSyncToPeers = (
 	peers: Client[],
 	action: ActionTeamCardSync | ActionTeamHandLevelSync,
-) => peers.forEach((peer) => sendSyncServerAction(peer, action))
+) => broadcastProtocolV2Action(peers, action)
 
 const normalizeReportedHandLevel = (level: unknown) => {
-	if (typeof level === 'string') {
-		const normalizedLevel = level.trim()
-		return normalizedLevel.length > 0 ? normalizedLevel : null
+	if (typeof level !== 'string') {
+		return null
 	}
 
-	if (typeof level === 'number' && Number.isFinite(level)) {
-		return String(Math.trunc(level))
-	}
-
-	return null
+	const normalizedLevel = level.trim()
+	return normalizedLevel.length > 0 ? normalizedLevel : null
 }
 
 export const syncTeamDeckForClient = (client: Client) => {

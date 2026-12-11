@@ -17,7 +17,6 @@ import type {
 	ActionServerToClient,
 	LobbyTypeChangedPlayerWirePayload,
 } from './actions.js'
-import { getLobbyActivePlayers } from './lobbyPlayerState/queries.js'
 import { isListedLobbyAccessMode } from './lobbyAccess.js'
 import { getLobbyMaxPlayers } from './lobbyRules.js'
 import {
@@ -28,15 +27,16 @@ import {
 	buildLobbyPlayerInfo,
 	buildPlayersInfo,
 } from './lobbySnapshots/players.js'
-import { sendLobbyServerAction, sendServerAction } from './protocol/v2/index.js'
+import {
+	broadcastProtocolV2Action,
+	sendLobbyServerAction,
+} from './protocol/v2/index.js'
 
 export const broadcastLobbyAction = (
 	lobby: Lobby,
 	action: ActionServerToClient,
 ) => {
-	for (const player of lobby.getPlayers()) {
-		sendServerAction(player, action)
-	}
+	broadcastProtocolV2Action(lobby.getPlayerMap().values(), action)
 }
 
 export const broadcastLobbyActionExcept = (
@@ -44,31 +44,17 @@ export const broadcastLobbyActionExcept = (
 	excludedPlayerId: string,
 	action: ActionServerToClient,
 ) => {
-	for (const player of lobby.getPlayers()) {
-		if (player.id !== excludedPlayerId) {
-			sendServerAction(player, action)
-		}
-	}
-}
-
-export const broadcastLobbyMatchAction = (
-	lobby: Lobby,
-	action: ActionServerToClient,
-	options: {
-		excludedPlayerId?: string
-	} = {},
-) => {
-	for (const player of getLobbyActivePlayers(lobby)) {
-		if (player.id !== options.excludedPlayerId) {
-			sendServerAction(player, action)
-		}
-	}
+	broadcastProtocolV2Action(
+		lobby.getPlayerMap().values(),
+		action,
+		(player) => player.id !== excludedPlayerId,
+	)
 }
 
 /**
- * Like broadcastLobbyMatchAction, but spectators also receive the action.
- * Used for match-visible state that spectators track live (e.g. the ante
- * timer) so they do not diverge from the join-time snapshot.
+ * Broadcasts to active match players plus spectators, which track live
+ * match-visible state (e.g. the ante timer) so they do not diverge from the
+ * join-time snapshot.
  */
 export const broadcastLobbyMatchAndSpectatorsAction = (
 	lobby: Lobby,
@@ -77,14 +63,13 @@ export const broadcastLobbyMatchAndSpectatorsAction = (
 		excludedPlayerId?: string
 	} = {},
 ) => {
-	for (const player of lobby.getPlayers()) {
-		if (player.id === options.excludedPlayerId) {
-			continue
-		}
-		if (player.isSpectator || player.isInMatch) {
-			sendServerAction(player, action)
-		}
-	}
+	broadcastProtocolV2Action(
+		lobby.getPlayerMap().values(),
+		action,
+		(player) =>
+			player.id !== options.excludedPlayerId &&
+			(player.isSpectator || player.isInMatch),
+	)
 }
 
 export const sendInitialLobbyJoinedState = (
@@ -107,11 +92,11 @@ const broadcastLobbyPlayerJoined = (
 		player: buildLobbyPlayerInfo(lobby, joinedPlayer),
 	} satisfies ActionLobbyPlayerJoined
 
-	for (const player of lobby.getPlayers()) {
-		if (player.id !== joinedPlayer.id) {
-			sendLobbyServerAction(player, action)
-		}
-	}
+	broadcastProtocolV2Action(
+		lobby.getPlayerMap().values(),
+		action,
+		(player) => player.id !== joinedPlayer.id,
+	)
 }
 
 export const buildLobbyBrowserEntry = (
@@ -232,7 +217,7 @@ export const broadcastLobbyPlayerUpdated = (
 }
 
 export const buildLobbyNemesisAssignments = (lobby: Lobby) =>
-	lobby.getPlayers().map((player) => ({
+	Array.from(lobby.getPlayerMap().values(), (player) => ({
 		playerId: player.id,
 		nemesisPlayerId: player.nemesisPlayerId ?? undefined,
 	}))
@@ -258,7 +243,7 @@ export const broadcastLobbyTypeChanged = (lobby: Lobby) => {
 	broadcastLobbyAction(lobby, {
 		action: 'lobbyTypeChanged',
 		lobbyType: lobby.lobbyType,
-		players: lobby.getPlayers().map(buildLobbyTypeChangedPlayer),
+		players: Array.from(lobby.getPlayerMap().values(), buildLobbyTypeChangedPlayer),
 	} satisfies ActionLobbyTypeChanged)
 }
 
@@ -268,7 +253,7 @@ export const broadcastLobbyPlayerLeft = (
 ) => {
 	const assignments = buildLobbyNemesisAssignments(lobby)
 
-	for (const player of lobby.getPlayers()) {
+	for (const player of lobby.getPlayerMap().values()) {
 		sendLobbyServerAction(player, {
 			action: 'lobbyPlayerLeft',
 			playerId: departedPlayerId,
@@ -285,7 +270,7 @@ export const broadcastLobbyInfo = (
 ) => {
 	const playersInfo = buildPlayersInfo(lobby)
 
-	for (const player of lobby.getPlayers()) {
+	for (const player of lobby.getPlayerMap().values()) {
 		if (player.id !== excludedPlayerId) {
 			sendLobbyServerAction(
 				player,

@@ -15,10 +15,9 @@ export const usernameAction = (
 		blindCol === undefined
 			? 1
 			: Math.max(1, Math.min(25, Math.floor(blindCol)))
-	client.blindTargetScale =
-		blindTargetScale === undefined
-			? client.blindTargetScale
-			: Math.max(0, blindTargetScale)
+	if (blindTargetScale !== undefined) {
+		client.blindTargetScale = Math.max(0, blindTargetScale)
+	}
 	client.modHash = modHash
 
 	if (client.lobby) {

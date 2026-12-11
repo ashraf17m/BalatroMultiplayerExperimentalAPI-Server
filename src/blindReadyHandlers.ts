@@ -20,7 +20,6 @@ import { pauseLobbyAnteTimerForControllerRelease } from './lobbyAnteTimerBroadca
 import { resetLobbyAnteTimer } from './lobbyAnteTimer.js'
 import { broadcastLobbyMatchPlayerStates } from './lobbyPlayerState/broadcasts.js'
 import {
-	getEnemies,
 	getLobbyActivePlayers,
 	isPlayerExcludedFromActiveMatch,
 } from './lobbyPlayerState/queries.js'
@@ -36,7 +35,10 @@ import {
 	ensureDuelRound,
 	hasDuelByeResult,
 } from './lobbyDuelCoordinator.js'
-import { lobbyUsesSharedSyncGroup } from './sharedSyncGroups.js'
+import {
+	getClientSharedSyncGroupId,
+	lobbyUsesSharedSyncGroup,
+} from './sharedSyncGroups.js'
 import { startTeamCoopBlindIfReady } from './teamBlindFlowHandlers.js'
 
 const resetPlayersForStartedBlind = (players: Client[]) => {
@@ -145,7 +147,10 @@ const pauseAnteTimerForUnreadyController = (client: Client) => {
 	pauseLobbyAnteTimerForControllerRelease(lobby, client.id)
 }
 
-const broadcastGlobalBlindStart = (lobby: Client['lobby']) => {
+const broadcastGlobalBlindStart = (
+	lobby: Client['lobby'],
+	{ syncDuelAndSpeedrun = true } = {},
+) => {
 	if (!lobby) {
 		return false
 	}
@@ -155,11 +160,15 @@ const broadcastGlobalBlindStart = (lobby: Client['lobby']) => {
 		return false
 	}
 
-	ensureDuelRound(lobby)
+	if (syncDuelAndSpeedrun) {
+		ensureDuelRound(lobby)
+	}
 	const readyBlindStates = getReadyBlindStates(activePlayers)
 	resetLobbyAnteTimer(lobby)
 
-	awardNemesisSpeedrunRewards(activePlayers)
+	if (syncDuelAndSpeedrun) {
+		awardNemesisSpeedrunRewards(activePlayers)
+	}
 
 	resetPlayersForStartedBlind(activePlayers)
 	lobby.teamState.clearBlindTargets()
@@ -236,33 +245,42 @@ const tryStartPendingGroupedBlindIfReady = (
 		return false
 	}
 
-	const readyStarter = getLobbyActivePlayers(lobby).find(
-		isPendingGroupedBlindStarter,
-	)
-	if (
-		!readyStarter ||
-		!readyStarter.readyBlindRow ||
-		!readyStarter.readyBlindKind
-	) {
-		return false
+	let started = false
+	const checkedGroups = new Set<string>()
+	for (const readyStarter of getLobbyActivePlayers(lobby)) {
+		if (
+			!isPendingGroupedBlindStarter(readyStarter) ||
+			!readyStarter.readyBlindRow ||
+			!readyStarter.readyBlindKind
+		) {
+			continue
+		}
+
+		const groupId = getClientSharedSyncGroupId(readyStarter)
+		const groupKey = `${groupId}:${readyStarter.readyBlindRow}:${readyStarter.readyBlindKind}`
+		if (checkedGroups.has(groupKey)) {
+			continue
+		}
+		checkedGroups.add(groupKey)
+
+		if (
+			hasDisconnectedGroupedBlindBlocker(lobby, readyStarter) ||
+			!blindReadySatisfied(
+				lobby,
+				readyStarter,
+				readyStarter.readyBlindRow,
+				readyStarter.readyBlindKind,
+			)
+		) {
+			continue
+		}
+
+		if (startTeamCoopBlindIfReady(readyStarter, readyStarter.readyBlindKind)) {
+			started = true
+		}
 	}
 
-	if (hasDisconnectedGroupedBlindBlocker(lobby, readyStarter)) {
-		return false
-	}
-
-	if (
-		!blindReadySatisfied(
-			lobby,
-			readyStarter,
-			readyStarter.readyBlindRow,
-			readyStarter.readyBlindKind,
-		)
-	) {
-		return false
-	}
-
-	return startTeamCoopBlindIfReady(readyStarter, readyStarter.readyBlindKind)
+	return started
 }
 
 export const tryStartPendingBlindIfReady = (
@@ -283,7 +301,7 @@ export const readyBlindAction = (
 	}: ActionHandlerArgs<ActionReadyBlind>,
 	client: Client,
 ) => {
-	const [lobby] = getEnemies(client)
+	const lobby = client.lobby
 	if (!lobby) return
 	if (!client.isInMatch) return
 	if (hasDuelByeResult(lobby, client)) return
@@ -349,7 +367,7 @@ export const readyBlindAction = (
 		return
 	}
 
-	broadcastGlobalBlindStart(lobby)
+	broadcastGlobalBlindStart(lobby, { syncDuelAndSpeedrun: normalizedBlindKind !== 'pvp' })
 }
 
 export const unreadyBlindAction = (client: Client) => {

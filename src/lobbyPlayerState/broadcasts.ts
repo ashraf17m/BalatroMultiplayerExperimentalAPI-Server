@@ -5,7 +5,10 @@ import { buildLobbyAnteTimerAction } from '../lobbyAnteTimer.js'
 import { broadcastLobbyActionExcept } from '../lobbyBroadcasts.js'
 import { buildEnemyInfoAction } from '../lobbySnapshots/actions.js'
 import { isDuelsLobbyType } from '../lobbyTypes.js'
-import { sendMatchServerAction } from '../protocol/v2/index.js'
+import {
+	broadcastProtocolV2Action,
+	sendMatchServerAction,
+} from '../protocol/v2/index.js'
 import {
 	getLobbyActivePlayers,
 	getLobbyActiveTeamPlayers,
@@ -55,11 +58,9 @@ export const broadcastLobbyPlayerState = (
 	const action = buildEnemyInfoAction(lobby, player, lifeLoss)
 
 	if (lobby.isInGame) {
-		for (const recipient of lobby.getPlayers()) {
-			if (shouldSendPlayerStateToRecipient(lobby, player, recipient)) {
-				sendMatchServerAction(recipient, action)
-			}
-		}
+		broadcastProtocolV2Action(lobby.getPlayers(), action, (recipient) =>
+			shouldSendPlayerStateToRecipient(lobby, player, recipient),
+		)
 		return
 	}
 
@@ -101,16 +102,12 @@ export const broadcastLobbyMatchPlayerStates = (
 	lobby: Lobby,
 	players: readonly Client[] = getLobbyActivePlayers(lobby),
 ) => {
-	for (const recipient of players) {
-		if (!recipient.isInMatch && !recipient.isSpectator) {
-			continue
-		}
-
-		for (const player of players) {
-			if (shouldSendPlayerStateToRecipient(lobby, player, recipient)) {
-				sendMatchServerAction(recipient, buildEnemyInfoAction(lobby, player))
-			}
-		}
+	for (const player of players) {
+		const action = buildEnemyInfoAction(lobby, player)
+		broadcastProtocolV2Action(players, action, (recipient) =>
+			(recipient.isInMatch || recipient.isSpectator) &&
+			shouldSendPlayerStateToRecipient(lobby, player, recipient),
+		)
 	}
 }
 

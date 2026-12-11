@@ -462,3 +462,32 @@ test('startGameAction reports concrete blocked reasons without starting invalid 
 	assert.equal(lobby.isInGame, false)
 	assertSystemError(sender, /not ready to start/i)
 })
+
+test('different_decks and team_card_sync remain mutually exclusive across option updates', () => {
+	const { lobby, sender } = createLobbyMatch('teams', false)
+	assert.equal(lobby.options.team_card_sync, true)
+
+	lobbyOptionsAction({ options: { different_decks: true } }, sender)
+	assert.equal(lobby.options.different_decks, true)
+	assert.equal(lobby.options.team_card_sync, false)
+
+	lobbyOptionsAction({ options: { team_card_sync: true } }, sender)
+	assert.equal(lobby.options.team_card_sync, true)
+	assert.equal(lobby.options.different_decks, false)
+
+	lobbyOptionsAction(
+		{
+			options: {
+				gamemode: 'gamemode_mp_attrition',
+				different_decks: true,
+			},
+		},
+		sender,
+	)
+	assert.equal(lobby.options.different_decks, true)
+
+	lobbyOptionsAction({ options: { gamemode: 'gamemode_mp_teams' } }, sender)
+	assert.equal(lobby.lobbyType, 'teams')
+	assert.equal(lobby.options.different_decks, true)
+	assert.equal(lobby.options.team_card_sync, false)
+})

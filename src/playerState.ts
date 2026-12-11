@@ -37,6 +37,7 @@ export const clearPlayerActiveBlindState = (player: Client) => {
 	player.activeBlindStarted = false
 	player.activeBlindRow = null
 	player.activeBlindKind = null
+	player.pvpTimedOut = false
 }
 
 export const clearPlayerCoopBlindState = (player: Client) => {
@@ -98,7 +99,7 @@ export const clearPlayerMatchRunStateForLobbyReturn = (
 	player.lives = 0
 }
 
-export const clearPlayerSpectatorRole = (player: Client) => {
+const clearPlayerSpectatorRole = (player: Client) => {
 	player.role = 'player'
 	player.isSpectator = false
 }

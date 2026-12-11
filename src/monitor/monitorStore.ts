@@ -147,7 +147,6 @@ type MonitorSnapshot = {
 
 type LobbyMonitorState = {
 	lobbyInstanceId: number
-	code: string
 	createdAt: string
 	updatedAt: string
 	matchId: string | null
@@ -355,7 +354,6 @@ const getLobbyState = (lobby: Lobby): LobbyMonitorState => {
 		const createdAt = nowIso()
 		state = {
 			lobbyInstanceId: nextLobbyInstanceId++,
-			code: lobby.code,
 			createdAt,
 			updatedAt: createdAt,
 			matchId: null,

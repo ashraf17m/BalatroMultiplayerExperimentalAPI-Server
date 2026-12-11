@@ -107,6 +107,17 @@ test('handleIncomingSocketMessage ignores legacy keepAliveAck utility action', (
 	assertNoSent(client)
 })
 
+test('handleIncomingSocketMessage rejects malformed v2-prefixed keepAlive objects instead of ACKing', () => {
+	const client = createRecordedClient()
+
+	dispatchSocketJson(
+		{ version: 2, family: 'system', action: 'keepAlive' },
+		client,
+	)
+
+	assertSystemError(client, /only protocol_v2 envelopes/i)
+})
+
 test('handleIncomingSocketMessage excludes keepAlive utility messages from verbose wire logs', async () => {
 	const client = createRecordedClient()
 

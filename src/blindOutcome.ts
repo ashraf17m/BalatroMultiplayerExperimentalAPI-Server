@@ -44,31 +44,30 @@ export const tryResolveActiveBlind = (lobby: Lobby) => {
 		return false
 	}
 
+	const pvpTimedOutById = new Set(
+		players.filter((player) => player.pvpTimedOut).map((player) => player.id),
+	)
 	const { winners, losers } = resolveBlindWinnersAndLosers(lobby, players)
 	for (const player of players) {
 		clearPlayerActiveBlindState(player)
 	}
-	const eliminatedTeamIds =
-		lobby.lobbyType === 'teams' ? loseTeamPvpLives(lobby, losers) : null
-
-	if (lobby.lobbyType !== 'teams') {
-		for (const loser of losers) {
-			loseClientLife(loser, 'pvp_result')
-		}
-	}
-
-	if (lobby.lobbyType === 'teams') {
-		for (const teamId of eliminatedTeamIds ?? []) {
+	const isTeams = lobby.lobbyType === 'teams'
+	if (isTeams) {
+		const eliminatedTeamIds = loseTeamPvpLives(lobby, losers)
+		for (const teamId of eliminatedTeamIds) {
 			resolveTeamsGameOver(lobby, teamId)
 			if (!lobby.isInGame) {
 				return true
 			}
 		}
 
-		if ((eliminatedTeamIds?.size ?? 0) === 0 && resolveTeamsGameOver(lobby)) {
+		if (eliminatedTeamIds.size === 0 && resolveTeamsGameOver(lobby)) {
 			return true
 		}
 	} else {
+		for (const loser of losers) {
+			loseClientLife(loser, 'pvp_result')
+		}
 		resolveSoloEliminations(lobby, { deferDuelPairing: true })
 		if (!lobby.isInGame) {
 			return true
@@ -81,7 +80,11 @@ export const tryResolveActiveBlind = (lobby: Lobby) => {
 		}
 		clearPlayerFirstReadyState(player)
 		const isWinner = winners.some((winner) => winner.id === player.id)
-		sendMatchServerAction(player, { action: 'endPvP', lost: !isWinner })
+		sendMatchServerAction(player, {
+			action: 'endPvP',
+			lost: !isWinner,
+			...(pvpTimedOutById.has(player.id) ? { pvpTimerLost: true } : {}),
+		})
 	}
 
 	if (isDuelsLobbyType(lobby.lobbyType)) {

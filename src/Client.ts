@@ -1,5 +1,4 @@
 import { randomBytes } from 'node:crypto'
-import type { AddressInfo } from 'node:net'
 import { v4 as uuidv4 } from 'uuid'
 import { InsaneInt } from './InsaneInt.js'
 import type Lobby from './Lobby.js'
@@ -7,7 +6,6 @@ import type { ActionServerToClient, BlindKind, BlindRow } from './actions.js'
 import { DEFAULT_HANDS_PER_ROUND } from './constants.js'
 import type { ProtocolV2Envelope } from './protocol/v2/index.js'
 
-type ClientAddress = AddressInfo | Record<string, never>
 type SendFn = (action: ActionServerToClient) => void
 type SendProtocolV2Fn = (envelope: ProtocolV2Envelope) => void
 
@@ -16,9 +14,7 @@ class Client {
 	readonly connectionId: string = uuidv4()
 	/** Multiplayer identity; reconnect may restore this onto a replacement socket. */
 	id: string = this.connectionId
-	address: ClientAddress
 	remoteAddress: string
-	remotePort: number | undefined
 	sendAction: SendFn
 	sendProtocolV2: SendProtocolV2Fn
 	reconnectToken = randomBytes(16).toString('hex')
@@ -50,6 +46,7 @@ class Client {
 	activeBlindStarted = false
 	activeBlindRow: BlindRow | null = null
 	activeBlindKind: BlindKind | null = null
+	pvpTimedOut = false
 	lives = 0
 	score: InsaneInt = new InsaneInt(0, 0, 0)
 	handsLeft = DEFAULT_HANDS_PER_ROUND
@@ -62,15 +59,11 @@ class Client {
 	isInMatch = false
 
 	constructor(
-		address: ClientAddress,
 		remoteAddress: string,
-		remotePort: number | undefined,
 		send: SendFn,
 		sendProtocolV2: SendProtocolV2Fn,
 	) {
-		this.address = address
 		this.remoteAddress = remoteAddress
-		this.remotePort = remotePort
 		this.sendAction = send
 		this.sendProtocolV2 = sendProtocolV2
 	}

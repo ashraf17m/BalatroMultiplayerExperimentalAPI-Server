@@ -58,7 +58,7 @@ export const hasDisconnectedMatchBlocker = (lobby: Lobby): boolean => {
 	)
 }
 
-export const hasDisconnectedTeamBlindBlocker = (
+const hasDisconnectedTeamBlindBlocker = (
 	lobby: Lobby,
 	teamId: number,
 ): boolean => {

@@ -629,3 +629,27 @@ test('keepAliveAction replies on the legacy utility action path', () => {
 
 	assertOnlyLegacyActions(client, [{ action: 'keepAliveAck' }])
 })
+
+test('temporary grace disconnect does not reassign active FFA nemesis pairs', () => {
+	const { lobby, sender, target, outsider } = createLobbyMatch('ffa', true)
+	const fourth = createRecordedClient()
+	lobby.attachFreshClient(fourth)
+	fourth.isInMatch = true
+
+	sender.nemesisPlayerId = target.id
+	target.nemesisPlayerId = sender.id
+	outsider.nemesisPlayerId = fourth.id
+	fourth.nemesisPlayerId = outsider.id
+
+	mock.timers.enable({ apis: ['setTimeout'] })
+	try {
+		withMutedConsoleLog(() => disconnectFromLobbyAction(target))
+
+		assert.equal(sender.nemesisPlayerId, target.id)
+		assert.equal(outsider.nemesisPlayerId, fourth.id)
+		assert.equal(fourth.nemesisPlayerId, outsider.id)
+	} finally {
+		clearReservedReconnectSlot(lobby, target.id)
+		mock.timers.reset()
+	}
+})

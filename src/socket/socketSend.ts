@@ -13,6 +13,11 @@ import {
 
 type SocketLogContextProvider = () => Record<string, unknown>
 
+type QueuedSocketFrame = {
+	framed: string
+	bytes: number
+}
+
 // Per-socket backpressure state. Stored on the socket itself so it survives
 // across multiple sender invocations and is cleaned up when the socket closes.
 //
@@ -24,9 +29,50 @@ type SocketBackpressureState = {
 	/** True when the last write returned false (kernel buffer full). */
 	paused: boolean
 	/** Messages that arrived while paused, queued for the next drain. */
-	queue: string[]
+	queue: QueuedSocketFrame[]
+	/** Index of the next queued message to drain without shifting the array. */
+	queueHead: number
+	/** Running UTF-8 byte total of messages currently remaining in `queue`. */
+	queuedBytes: number
 	/** True when the socket is being torn down and we should drop further writes. */
 	closed: boolean
+}
+
+export type PreparedProtocolV2Frame = {
+	envelope: ProtocolV2Envelope
+	framed: string
+	serializedBytes: number
+	logLabel: string
+}
+
+const preparedSendersByFn = new WeakMap<
+	(envelope: ProtocolV2Envelope) => void,
+	(frame: PreparedProtocolV2Frame) => void
+>()
+
+export const prepareProtocolV2Frame = (
+	envelope: ProtocolV2Envelope,
+): PreparedProtocolV2Frame => {
+	const serializedMessage = JSON.stringify(envelope)
+	return {
+		envelope,
+		framed: `${serializedMessage}\n`,
+		serializedBytes: Buffer.byteLength(serializedMessage, 'utf8'),
+		logLabel: `protocol_v2 ${envelope.family}.${envelope.action}`,
+	}
+}
+
+export const sendPreparedProtocolV2Envelope = (
+	sendProtocolV2: (envelope: ProtocolV2Envelope) => void,
+	frame: PreparedProtocolV2Frame,
+) => {
+	const preparedSender = preparedSendersByFn.get(sendProtocolV2)
+	if (preparedSender) {
+		preparedSender(frame)
+		return
+	}
+
+	sendProtocolV2(frame.envelope)
 }
 
 const SOCKET_BACKPRESSURE = Symbol.for('mp.socketBackpressure')
@@ -49,7 +95,13 @@ const getSocketBackpressure = (socket: Socket): SocketBackpressureState => {
 	]
 	if (existing) return existing
 
-	const state: SocketBackpressureState = { paused: false, queue: [], closed: false }
+	const state: SocketBackpressureState = {
+		paused: false,
+		queue: [],
+		queueHead: 0,
+		queuedBytes: 0,
+		closed: false,
+	}
 	;(socket as Socket & { [SOCKET_BACKPRESSURE]?: SocketBackpressureState })[
 		SOCKET_BACKPRESSURE
 	] = state
@@ -59,31 +111,44 @@ const getSocketBackpressure = (socket: Socket): SocketBackpressureState => {
 		return state
 	}
 
-	// Once a drain is observed, flush everything we queued.
+	// Persistent drain handler flushes the queue when kernel buffers recover.
 	const flush = () => {
 		if (state.closed) return
 		state.paused = false
-		while (state.queue.length > 0) {
-			const next = state.queue.shift() as string
-			const ok = socket.write(next)
+		while (state.queueHead < state.queue.length) {
+			const entry = state.queue[state.queueHead]!
+			state.queue[state.queueHead] = undefined as never
+			state.queueHead += 1
+			state.queuedBytes = Math.max(0, state.queuedBytes - entry.bytes)
+			const ok = socket.write(entry.framed)
 			if (!ok) {
-				// Still backed up. Wait for the next drain.
 				state.paused = true
-				socket.once('drain', flush)
+				if (state.queueHead >= 64 && state.queueHead * 2 >= state.queue.length) {
+					state.queue = state.queue.slice(state.queueHead)
+					state.queueHead = 0
+				}
 				return
 			}
 		}
+		state.queue.length = 0
+		state.queueHead = 0
 	}
 	socket.on('drain', flush)
 	socket.on('close', () => {
 		state.closed = true
 		state.queue.length = 0
+		state.queueHead = 0
+		state.queuedBytes = 0
 	})
 	return state
 }
 
-const writeSocketMessage = (
+const MAX_QUEUED_BYTES = 8 * 1024 * 1024
+
+const writeFramedSocketMessage = (
 	socket: Socket,
+	framed: string,
+	serializedBytes: number | null,
 	message: Record<string, unknown>,
 	logLabel: string,
 	logPayload: Record<string, unknown>,
@@ -94,57 +159,37 @@ const writeSocketMessage = (
 		return
 	}
 
-	const serializedMessage = JSON.stringify(message)
-	const framed = `${serializedMessage}\n`
+	let cachedBytes = serializedBytes
+	const getPayloadBytes = () => {
+		if (cachedBytes === null) {
+			cachedBytes = Math.max(0, Buffer.byteLength(framed, 'utf8') - 1)
+		}
+		return cachedBytes
+	}
+
 	const state = getSocketBackpressure(socket)
 
-	const attemptWrite = (chunk: string): boolean => {
-		if (state.closed) return true
-		const ok = socket.write(chunk)
-		if (!ok) {
-			// Buffer is full. Register a one-shot drain listener that will
-			// pick up the queue. Using once() so we don't pile up listeners.
-			state.paused = true
-			if (typeof (socket as { once?: unknown }).once === 'function') {
-				socket.once('drain', onDrain)
-			}
-		}
-		return ok
-	}
-
-	const onDrain = (): void => {
-		if (state.closed) return
-		state.paused = false
-		while (state.queue.length > 0) {
-			const next = state.queue.shift() as string
-			const wrote = attemptWrite(next)
-			if (!wrote) return
-		}
-	}
-
 	if (state.paused) {
-		// Don't keep queueing forever — a fully wedged socket shouldn't
-		// be allowed to consume unbounded memory. Cap the queue at the
-		// configured outgoing message limit. If the cap is hit, the
-		// assumption is the peer is dead and we drop them.
-		const MAX_QUEUED_BYTES = 8 * 1024 * 1024
-		const projected = state.queue.reduce((n, m) => n + Buffer.byteLength(m, 'utf8'), 0) +
-			Buffer.byteLength(framed, 'utf8')
+		// Don't keep queueing forever — cap queued bytes and drop a dead peer.
+		const totalFrameBytes = getPayloadBytes() + 1
+		const projected = state.queuedBytes + totalFrameBytes
 		if (projected > MAX_QUEUED_BYTES) {
-			// Force-close the dead consumer rather than blowing up the server.
 			state.closed = true
 			state.queue.length = 0
+			state.queueHead = 0
+			state.queuedBytes = 0
 			socket.destroy(new Error('Outgoing write queue exceeded backpressure cap'))
 			return
 		}
-		state.queue.push(framed)
-	} else {
-		attemptWrite(framed)
+		state.queue.push({ framed, bytes: totalFrameBytes })
+		state.queuedBytes = projected
+	} else if (!state.closed && !socket.write(framed)) {
+		state.paused = true
 	}
 
 	if (shouldLog && isVerboseServerLogEnabled()) {
 		const traceFields: Record<string, unknown> = {
-			bytes: Buffer.byteLength(serializedMessage, 'utf8'),
+			bytes: getPayloadBytes(),
 			label: logLabel,
 			remoteAddress: socket.remoteAddress,
 			remotePort: socket.remotePort,
@@ -159,6 +204,31 @@ const writeSocketMessage = (
 
 		traceServerEventDeferred('socket.outgoing', traceFields)
 	}
+}
+
+const writeSocketMessage = (
+	socket: Socket,
+	message: Record<string, unknown>,
+	logLabel: string,
+	logPayload: Record<string, unknown>,
+	getLogContext: SocketLogContextProvider,
+	shouldLog = true,
+) => {
+	if (!socket || socket.destroyed) {
+		return
+	}
+
+	const framed = `${JSON.stringify(message)}\n`
+	writeFramedSocketMessage(
+		socket,
+		framed,
+		null,
+		message,
+		logLabel,
+		logPayload,
+		getLogContext,
+		shouldLog,
+	)
 }
 
 export const createSocketActionSender =
@@ -185,13 +255,26 @@ export const createSocketActionSender =
 	}
 
 export const createSocketProtocolV2Sender =
-	(socket: Socket, getLogContext: SocketLogContextProvider) =>
-	(envelope: ProtocolV2Envelope) => {
-		writeSocketMessage(
-			socket,
-			envelope as Record<string, unknown>,
-			`protocol_v2 ${envelope.family}.${envelope.action}`,
-			envelope.payload,
-			getLogContext,
-		)
+	(socket: Socket, getLogContext: SocketLogContextProvider) => {
+		const send = (envelope: ProtocolV2Envelope) => {
+			writeSocketMessage(
+				socket,
+				envelope as Record<string, unknown>,
+				`protocol_v2 ${envelope.family}.${envelope.action}`,
+				envelope.payload,
+				getLogContext,
+			)
+		}
+		preparedSendersByFn.set(send, (frame: PreparedProtocolV2Frame) => {
+			writeFramedSocketMessage(
+				socket,
+				frame.framed,
+				frame.serializedBytes,
+				frame.envelope as Record<string, unknown>,
+				frame.logLabel,
+				frame.envelope.payload,
+				getLogContext,
+			)
+		})
+		return send
 	}

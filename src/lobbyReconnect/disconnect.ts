@@ -7,7 +7,6 @@ import {
 	broadcastLobbyAction,
 	broadcastLobbyInfo,
 } from '../lobbyBroadcasts.js'
-import { refreshLobbyNemesisAssignmentsForLobby } from '../lobbyNemesis.js'
 import { leaveLobbyClient } from '../lobbyDeparture.js'
 import { removeLobbyByCode } from '../lobbyRegistry.js'
 import {
@@ -85,6 +84,5 @@ export const disconnectLobbyClient = (lobby: Lobby, client: Client) => {
 	reserveDisconnectedLobbyClient(lobby, client)
 	lobby.removePlayer(client.id)
 	client.lobby = null
-	refreshLobbyNemesisAssignmentsForLobby(lobby)
 	notifyLobbyDisconnect(lobby, client)
 }

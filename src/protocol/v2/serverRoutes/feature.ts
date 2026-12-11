@@ -106,6 +106,12 @@ const validateSpectatorActionStreamPayload: ProtocolPayloadValidator<
 	hasNonEmptyStringWithinLength(payload, 'actionData', MAX_SPECTATOR_ACTION_DATA_LENGTH) &&
 	hasFiniteNumber(payload, 'stepIndex')
 
+const VALID_CHECKPOINT_POSITIONS = new Set([
+	'initial',
+	'before_action',
+	'after_action',
+])
+
 const validateMatchReplayCheckpointPayload: ProtocolPayloadValidator<
 	ActionHandlerArgs<ActionMatchReplayCheckpointRequest>
 > = (
@@ -113,7 +119,8 @@ const validateMatchReplayCheckpointPayload: ProtocolPayloadValidator<
 ): payload is ActionHandlerArgs<ActionMatchReplayCheckpointRequest> =>
 	isRecordPayload(payload) &&
 	hasFiniteNumber(payload, 'stepIndex') &&
-	(payload.position === 'initial' || payload.position === 'before_action') &&
+	typeof payload.position === 'string' &&
+	VALID_CHECKPOINT_POSITIONS.has(payload.position) &&
 	hasNonEmptyStringWithinLength(payload, 'snapshotData', MAX_SPECTATOR_SNAPSHOT_LENGTH)
 
 const validateSpectatorWatchTargetPayload: ProtocolPayloadValidator<

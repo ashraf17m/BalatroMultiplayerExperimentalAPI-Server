@@ -18,15 +18,13 @@ const rankPlayers = (
 	scope: string,
 	players: Client[],
 ) =>
-	[...players].sort((a, b) => {
-		const scoreA = stableNemesisHash(`${lobbyCode}:${scope}:${a.id}`)
-		const scoreB = stableNemesisHash(`${lobbyCode}:${scope}:${b.id}`)
-		if (scoreA !== scoreB) {
-			return scoreA - scoreB
-		}
-
-		return a.id.localeCompare(b.id)
-	})
+	players
+		.map((player) => ({
+			player,
+			hash: stableNemesisHash(`${lobbyCode}:${scope}:${player.id}`),
+		}))
+		.sort((a, b) => a.hash - b.hash || a.player.id.localeCompare(b.player.id))
+		.map((entry) => entry.player)
 
 const getEligiblePlayers = (
 	players: ReadonlyMap<string, Client>,
@@ -53,36 +51,55 @@ type TeamBucket = {
 	players: Client[]
 }
 
-const rankTeamBuckets = (
+const pickTopTwoTeamBuckets = (
 	lobbyCode: string,
 	buckets: TeamBucket[],
 	pairIndex: number,
-) =>
-	[...buckets]
-		.filter((bucket) => bucket.players.length > 0)
-		.sort((a, b) => {
-			if (a.players.length !== b.players.length) {
-				return b.players.length - a.players.length
-			}
+): [TeamBucket | undefined, TeamBucket | undefined] => {
+	let first: TeamBucket | undefined
+	let firstHash = 0
+	let second: TeamBucket | undefined
+	let secondHash = 0
 
-			const scoreA = stableNemesisHash(
-				`${lobbyCode}:team-pairs:${pairIndex}:${a.teamId}`,
-			)
-			const scoreB = stableNemesisHash(
-				`${lobbyCode}:team-pairs:${pairIndex}:${b.teamId}`,
-			)
-			if (scoreA !== scoreB) {
-				return scoreA - scoreB
-			}
+	const compareBucket = (
+		bucket: TeamBucket,
+		hash: number,
+		other: TeamBucket,
+		otherHash: number,
+	) =>
+		bucket.players.length !== other.players.length
+			? other.players.length - bucket.players.length
+			: hash - otherHash || bucket.teamId - other.teamId
 
-			return a.teamId - b.teamId
-		})
+	for (const bucket of buckets) {
+		if (bucket.players.length === 0) continue
+		const hash = stableNemesisHash(
+			`${lobbyCode}:team-pairs:${pairIndex}:${bucket.teamId}`,
+		)
+		if (!first || compareBucket(bucket, hash, first, firstHash) < 0) {
+			second = first
+			secondHash = firstHash
+			first = bucket
+			firstHash = hash
+		} else if (!second || compareBucket(bucket, hash, second, secondHash) < 0) {
+			second = bucket
+			secondHash = hash
+		}
+	}
+
+	return [first, second]
+}
 
 const assignTeamNemeses = (lobbyCode: string, players: Client[]) => {
 	const bucketsByTeam = new Map<number, Client[]>()
 	for (const player of players) {
 		const teamId = player.team ?? 1
-		bucketsByTeam.set(teamId, [...(bucketsByTeam.get(teamId) ?? []), player])
+		let teamPlayers = bucketsByTeam.get(teamId)
+		if (!teamPlayers) {
+			teamPlayers = []
+			bucketsByTeam.set(teamId, teamPlayers)
+		}
+		teamPlayers.push(player)
 	}
 
 	const buckets: TeamBucket[] = Array.from(bucketsByTeam.entries()).map(
@@ -94,7 +111,7 @@ const assignTeamNemeses = (lobbyCode: string, players: Client[]) => {
 
 	let pairIndex = 0
 	while (true) {
-		const [leftBucket, rightBucket] = rankTeamBuckets(
+		const [leftBucket, rightBucket] = pickTopTwoTeamBuckets(
 			lobbyCode,
 			buckets,
 			pairIndex,
@@ -124,15 +141,51 @@ export const refreshLobbyNemesisAssignments = (
 		return
 	}
 
-	for (const player of players.values()) {
-		player.nemesisPlayerId = null
+	const eligiblePlayers = getEligiblePlayers(players, requireActive)
+	const preservedIds = new Set<string>()
+	if (requireActive) {
+		const eligibleById = new Map(
+			eligiblePlayers.map((player) => [player.id, player]),
+		)
+		for (const player of eligiblePlayers) {
+			if (preservedIds.has(player.id) || !player.nemesisPlayerId) {
+				continue
+			}
+			const partner = eligibleById.get(player.nemesisPlayerId)
+			if (
+				!partner ||
+				partner.id === player.id ||
+				preservedIds.has(partner.id) ||
+				partner.nemesisPlayerId !== player.id
+			) {
+				continue
+			}
+			if (
+				lobbyType === 'teams' &&
+				(!player.team ||
+					!partner.team ||
+					player.team === partner.team)
+			) {
+				continue
+			}
+			preservedIds.add(player.id)
+			preservedIds.add(partner.id)
+		}
 	}
 
-	const eligiblePlayers = getEligiblePlayers(players, requireActive)
+	for (const player of players.values()) {
+		if (!preservedIds.has(player.id)) {
+			player.nemesisPlayerId = null
+		}
+	}
+
+	const playersToAssign = requireActive
+		? eligiblePlayers.filter((player) => !preservedIds.has(player.id))
+		: eligiblePlayers
 	if (lobbyType === 'teams') {
-		assignTeamNemeses(lobbyCode, eligiblePlayers)
+		assignTeamNemeses(lobbyCode, playersToAssign)
 	} else {
-		assignFfaNemeses(lobbyCode, eligiblePlayers)
+		assignFfaNemeses(lobbyCode, playersToAssign)
 	}
 }
 

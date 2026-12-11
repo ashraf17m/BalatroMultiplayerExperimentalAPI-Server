@@ -170,7 +170,6 @@ test('spectatorWatchTarget validates the target and drops stale mappings', () =>
 
 test('spectatorWatchTarget sends snapshot request and history for a valid target', () => {
 	const { lobby, host, spectator } = createSpectatorMatch()
-	lobby.appendPlayerAction(host.id, { actionData: '{"step":1}', stepIndex: 1 })
 
 	spectatorWatchTargetAction({ targetPlayerId: host.id }, spectator)
 
@@ -250,38 +249,57 @@ test('spectatorProvideSnapshot requires the provider to be the watched target', 
 	})
 })
 
-test('spectatorActionStream only accepts active players and relays to their spectators', () => {
+test('spectatorActionStream only accepts active players and relays to their spectators', async () => {
+	const root = join(process.cwd(), 'tests', '.tmp-spec-stream', randomUUID())
 	const { lobby, host, spectator } = createSpectatorMatch()
-	lobby.spectatorTargets.set(spectator.id, host.id)
-	clearSent(host, spectator)
+	try {
+		lobby.matchReplay = new MatchReplayRecorder(root)
+		lobby.matchReplay.start({
+			lobbyCode: lobby.code,
+			gameMode: 'attrition',
+			lobbyType: 'ffa',
+			options: {},
+			matchConfig: null,
+			participants: [{ id: host.id, username: 'host', team: null, lives: 2 }],
+		})
+		lobby.spectatorTargets.set(spectator.id, host.id)
+		clearSent(host, spectator)
 
-	spectatorActionStreamAction({ actionData: '{}', stepIndex: 1 }, spectator)
-	if (lobby.getPlayerActionLog(spectator.id).length !== 0) {
-		throw new Error('spectators must not append to action logs')
-	}
+		spectatorActionStreamAction({ actionData: '{}', stepIndex: 1 }, spectator)
+		assertNoSent(spectator)
 
-	spectatorActionStreamAction({ actionData: '{"step":1}', stepIndex: 1 }, host)
-	if (lobby.getPlayerActionLog(host.id).length !== 1) {
-		throw new Error('active player action should be logged')
-	}
-	assertSinglePayloadIncludes(spectator, 'spectatorActionStream', {
-		playerId: host.id,
-		stepIndex: 1,
-	})
-	assertNoSent(host)
-})
+		const envelope = JSON.stringify({
+			format: 'mpe.action_replay',
+			formatVersion: 2,
+			sequence: 1,
+			type: 'PLAY_HAND',
+			payload: { cards: [1] },
+		})
+		spectatorActionStreamAction({ actionData: envelope, stepIndex: 1 }, host)
+		assertSinglePayloadIncludes(spectator, 'spectatorActionStream', {
+			playerId: host.id,
+			stepIndex: 1,
+			matchSeq: 1,
+		})
+		clearSent(spectator)
 
-test('spectatorActionStream bounds the per-player log length', () => {
-	const { lobby, host } = createSpectatorMatch()
-	for (let i = 0; i < 2100; i += 1) {
-		lobby.appendPlayerAction(host.id, { actionData: '{}', stepIndex: i })
-	}
-	const log = lobby.getPlayerActionLog(host.id)
-	if (log.length !== 2000) {
-		throw new Error(`log should be capped at 2000 entries, got ${log.length}`)
-	}
-	if (log[0]?.stepIndex !== 100) {
-		throw new Error('oldest entries should be evicted first')
+		// Settlement markers relay to spectators without bumping matchSeq.
+		const settlement = JSON.stringify({
+			format: 'mpe.action_replay',
+			formatVersion: 2,
+			sequence: 1,
+			type: 'PLAY_HAND',
+			settled: true,
+		})
+		spectatorActionStreamAction({ actionData: settlement, stepIndex: 1 }, host)
+		const streamEnvelopes = getEnvelopesByAction(spectator, 'spectatorActionStream')
+		if (streamEnvelopes.length !== 1 || streamEnvelopes[0]?.payload.matchSeq !== undefined) {
+			throw new Error('settlement marker should relay without allocating a new matchSeq')
+		}
+		assertNoSent(host)
+	} finally {
+		await lobby.matchReplay.flush()
+		rmSync(root, { recursive: true, force: true })
 	}
 })
 
@@ -302,15 +320,11 @@ test('spectator role survives a reconnect save/restore roundtrip', () => {
 test('leaving the lobby removes spectator bookkeeping and watch mappings', () => {
 	const { lobby, host, spectator } = createSpectatorMatch()
 	lobby.spectatorTargets.set(spectator.id, host.id)
-	lobby.appendPlayerAction(spectator.id, { actionData: '{}', stepIndex: 1 })
 
 	leaveLobbyClient(lobby, spectator, removeLobbyByCode)
 
 	if (lobby.spectatorTargets.has(spectator.id)) {
 		throw new Error('spectator mapping should be removed on leave')
-	}
-	if (lobby.playerActionLogs.has(spectator.id)) {
-		throw new Error('spectator action log should be removed on leave')
 	}
 })
 
@@ -359,10 +373,10 @@ test('match end notifies spectators with matchEnded', () => {
 	assertEnvelopeCountByAction(host, 'win', 1)
 })
 
-test('spectatorActionStream stamps a monotone match-wide sequence across seats', () => {
+test('spectatorActionStream stamps a monotone match-wide sequence across seats', async () => {
 	const root = join(process.cwd(), 'tests', '.tmp-match-seq', randomUUID())
+	const { lobby, host, guest, spectator } = createSpectatorMatch()
 	try {
-		const { lobby, host, guest, spectator } = createSpectatorMatch()
 		const watcherB = createRecordedClient()
 		lobby.attachFreshClient(watcherB)
 		watcherB.role = 'spectator'
@@ -409,6 +423,7 @@ test('spectatorActionStream stamps a monotone match-wide sequence across seats',
 		}
 
 		// The journal carries the identical stamps: one acceptance, one ordering.
+		await lobby.matchReplay.flush()
 		const lobbyDirectory = join(
 			root,
 			createHash('sha256').update(lobby.code).digest('hex').slice(0, 20),
@@ -419,6 +434,7 @@ test('spectatorActionStream stamps a monotone match-wide sequence across seats',
 			throw new Error('journal entries must carry the same matchSeq as the wire relay')
 		}
 	} finally {
+		await lobby.matchReplay.flush()
 		rmSync(root, { recursive: true, force: true })
 	}
 })

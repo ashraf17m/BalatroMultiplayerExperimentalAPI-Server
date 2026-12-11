@@ -7,7 +7,7 @@ import {
 	serverSnapshot,
 } from './shared.js'
 
-export const SYSTEM_SERVER_ROUTES = [
+const SYSTEM_SERVER_ROUTES = [
 	'connected',
 	'error',
 	['version', 'requestVersion'],

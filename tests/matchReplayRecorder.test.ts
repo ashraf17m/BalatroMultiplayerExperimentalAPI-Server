@@ -18,6 +18,30 @@ const participants: MatchReplayParticipant[] = [
 ]
 const action = (step: number, type = 'PLAY_HAND') =>
 	JSON.stringify({ step, type, data: { cards: [1] } })
+const actionV2 = (step: number, type = 'PLAY_HAND', payload: Record<string, unknown> = { cards: [1] }) =>
+	JSON.stringify({
+		format: 'mpe.action_replay',
+		formatVersion: 2,
+		matchId: 'LOBBY',
+		sequence: step,
+		eventId: `LOBBY:player-a:${step}`,
+		actorId: 'player-a',
+		source: 'local',
+		type,
+		payloadSchema: `mp.replay.${type}.v1`,
+		payload,
+		boundary: 'decision_accepted_then_settled',
+	})
+const settledV2 = (step: number, type = 'PLAY_HAND') =>
+	JSON.stringify({
+		format: 'mpe.action_replay',
+		formatVersion: 2,
+		matchId: 'LOBBY',
+		sequence: step,
+		eventId: `LOBBY:player-a:${step}`,
+		type,
+		settled: true,
+	})
 const checkpoint = (step: number) => JSON.stringify({ step, deck: [] })
 const lobbyDirectory = (root: string, lobbyCode: string) =>
 	join(root, createHash('sha256').update(lobbyCode).digest('hex').slice(0, 20))
@@ -36,10 +60,10 @@ const start = (recorder: MatchReplayRecorder, lobbyCode = 'LOBBY') => recorder.s
 	participants,
 })
 
-test('match journaling orders players, deduplicates retries, and records gaps and checkpoints', () => {
+test('match journaling orders players, deduplicates retries, and records gaps and checkpoints', async () => {
 	const root = join(process.cwd(), 'tests', '.tmp-match-replays', randomUUID())
+	const recorder = new MatchReplayRecorder(root)
 	try {
-		const recorder = new MatchReplayRecorder(root)
 		const id = start(recorder)
 		assert.ok(id)
 		assert.equal(recorder.captureCheckpoint('player-a', {
@@ -63,6 +87,7 @@ test('match journaling orders players, deduplicates retries, and records gaps an
 			stepIndex: 3, position: 'before_action', snapshotData: checkpoint(3),
 		}), true)
 		assert.equal(recorder.finish('completed', { winnerIds: ['player-a'] }), true)
+		await recorder.flush()
 
 		const events = readEvents(root, 'LOBBY', id)
 		assert.deepEqual(events.map((event) => event.sequence), [1, 2, 3, 4])
@@ -89,17 +114,19 @@ test('match journaling orders players, deduplicates retries, and records gaps an
 		const nextId = start(recorder)
 		assert.ok(nextId)
 		assert.notEqual(nextId, id)
-		assert.equal(existsSync(join(lobbyDirectory(root, 'LOBBY'), id)), false)
 		recorder.finish('abandoned')
+		await recorder.flush()
+		assert.equal(existsSync(join(lobbyDirectory(root, 'LOBBY'), id)), false)
 	} finally {
+		await recorder.flush()
 		rmSync(root, { recursive: true, force: true })
 	}
 })
 
-test('match journaling rejects malformed data and spectator checkpoints without breaking recording', () => {
+test('match journaling rejects malformed data and spectator checkpoints without breaking recording', async () => {
 	const root = join(process.cwd(), 'tests', '.tmp-match-replays', randomUUID())
+	const recorder = new MatchReplayRecorder(root)
 	try {
-		const recorder = new MatchReplayRecorder(root)
 		const host = createRecordedClient()
 		const spectator = createRecordedClient()
 		const lobby = new Lobby(host, 'coop', 'coop', undefined, recorder)
@@ -126,6 +153,7 @@ test('match journaling rejects malformed data and spectator checkpoints without 
 		}), true)
 		assert.equal(recorder.appendPlayerAction(host.id, { stepIndex: 1, actionData: action(1) }), true)
 		lobby.matchReplay.finish('completed')
+		await lobby.matchReplay.flush()
 
 		const manifest = readManifest(root, lobby.code, id)
 		assert.equal(manifest.status, 'completed')
@@ -133,6 +161,42 @@ test('match journaling rejects malformed data and spectator checkpoints without 
 		assert.equal(manifest.checkpoints.length, 1)
 		assert.equal(manifest.checkpoints[0].actorId, host.id)
 	} finally {
+		await recorder.flush()
+		rmSync(root, { recursive: true, force: true })
+	}
+})
+
+test('match journaling accepts v2 action envelopes, settlement markers, post-START_RUN initial checkpoints, and deduplicates server events', async () => {
+	const root = join(process.cwd(), 'tests', '.tmp-match-replays-v2', randomUUID())
+	const recorder = new MatchReplayRecorder(root)
+	try {
+		const id = start(recorder)
+		assert.ok(id)
+
+		assert.equal(recorder.appendPlayerAction('player-a', { stepIndex: 1, actionData: actionV2(1, 'START_RUN', { seed: 'SEED' }) }), true)
+		assert.equal(recorder.appendPlayerAction('player-a', { stepIndex: 1, actionData: settledV2(1, 'START_RUN') }), true)
+		assert.equal(recorder.captureCheckpoint('player-a', {
+			stepIndex: 1, position: 'initial', snapshotData: checkpoint(1),
+		}), true)
+		assert.equal(recorder.appendPlayerAction('player-a', { stepIndex: 2, actionData: actionV2(2, 'TEAM_HAND_LEVEL_SYNC', { hand: 'Pair', level: '2' }) }), true)
+		assert.equal(recorder.appendPlayerAction('player-a', { stepIndex: 3, actionData: actionV2(3, 'CASH_OUT', {}) }), true)
+		assert.equal(recorder.captureCheckpoint('player-a', {
+			stepIndex: 3, position: 'after_action', snapshotData: checkpoint(3),
+		}), true)
+		assert.equal(recorder.finish('completed'), true)
+		await recorder.flush()
+
+		const events = readEvents(root, 'LOBBY', id)
+		assert.deepEqual(events.map((event) => event.type), ['START_RUN', 'CASH_OUT'])
+		assert.deepEqual(events.map((event) => event.matchSeq), [1, 3])
+		const manifest = readManifest(root, 'LOBBY', id)
+		assert.equal(manifest.checkpoints.length, 2)
+		assert.equal(manifest.checkpoints[0].position, 'initial')
+		assert.equal(manifest.checkpoints[0].actorStep, 1)
+		assert.equal(manifest.checkpoints[1].position, 'after_action')
+		assert.equal(manifest.checkpoints[1].actorStep, 3)
+	} finally {
+		await recorder.flush()
 		rmSync(root, { recursive: true, force: true })
 	}
 })

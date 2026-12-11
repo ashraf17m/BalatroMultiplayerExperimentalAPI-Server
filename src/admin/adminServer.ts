@@ -88,4 +88,6 @@ export const startAdminServer = (port: number) => {
 			`Admin server listening on 127.0.0.1:${port} using ${adminPublicKeyPath}`,
 		)
 	})
+
+	return adminServer
 }

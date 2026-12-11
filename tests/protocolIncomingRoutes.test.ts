@@ -266,9 +266,9 @@ const PAYLOAD_ROUTE_CASES: readonly PayloadRouteCase[] = [
 	{
 		actionName: 'matchReplayCheckpoint',
 		valid: inLobby(() => ({
-			stepIndex: 0,
-			position: 'initial',
-			snapshotData: '{"step":0}',
+			stepIndex: 1,
+			position: 'after_action',
+			snapshotData: '{"step":1}',
 		})),
 		invalid: inLobby(() => ({
 			stepIndex: 'invalid',

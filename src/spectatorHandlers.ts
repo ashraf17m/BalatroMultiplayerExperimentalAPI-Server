@@ -11,7 +11,10 @@ import type {
 } from './actionClientFeatureRelay.js'
 import type { ActionSpectatorHistory } from './actionServerFeatureRelay.js'
 import { broadcastLobbyPlayerUpdated } from './lobbyBroadcasts.js'
-import { sendFeatureServerAction } from './protocol/v2/index.js'
+import {
+	broadcastProtocolV2Action,
+	sendFeatureServerAction,
+} from './protocol/v2/index.js'
 
 export type {
 	ActionMatchReplayCheckpointRequest,
@@ -41,25 +44,34 @@ export const spectatorActionStreamAction = (
 	// Only active players stream their own actions into the replay log.
 	if (!client.isInMatch) return
 
+	const previousSeq = lobby.matchReplay.currentMatchSeq
 	lobby.appendPlayerAction(client.id, { actionData, stepIndex })
-	// The journal append above stamped this acceptance; relay the identical
-	// token so spectators can prove they agree on the match ordering.
-	const matchSeq = lobby.matchReplay.currentMatchSeq ?? undefined
+	const nextSeq = lobby.matchReplay.currentMatchSeq
+	// Accepted non-settlement actions allocate a matchSeq before canonical/server-
+	// deduplicated actions return; settlement and duplicate/stale actions do not.
+	const matchSeq =
+		nextSeq !== null && nextSeq !== previousSeq ? nextSeq : undefined
 
+	if (lobby.spectatorTargets.size === 0) return
+
+	const spectators: Client[] = []
 	for (const [spectatorId, targetId] of lobby.spectatorTargets.entries()) {
 		if (targetId === client.id) {
 			const spectator = lobby.getPlayer(spectatorId)
 			if (spectator) {
-				sendFeatureServerAction(spectator, {
-					action: 'spectatorActionStream',
-					playerId: client.id,
-					actionData,
-					stepIndex,
-					matchSeq,
-				})
+				spectators.push(spectator)
 			}
 		}
 	}
+	if (spectators.length === 0) return
+
+	broadcastProtocolV2Action(spectators, {
+		action: 'spectatorActionStream',
+		playerId: client.id,
+		actionData,
+		stepIndex,
+		matchSeq,
+	})
 }
 
 const isWatchableTarget = (lobby: NonNullable<Client['lobby']>, targetPlayerId: string) => {
@@ -70,6 +82,16 @@ const isWatchableTarget = (lobby: NonNullable<Client['lobby']>, targetPlayerId: 
 	return true
 }
 
+const ensureSpectatorRole = (lobby: Lobby, client: Client): boolean => {
+	if (client.isSpectator) return true
+	if (client.isInMatch) return false
+	client.role = 'spectator'
+	client.isSpectator = true
+	client.isReadyLobby = false
+	broadcastLobbyPlayerUpdated(lobby, client)
+	return true
+}
+
 export const spectatorWatchTargetAction = (
 	{ targetPlayerId }: ActionHandlerArgs<ActionSpectatorWatchTargetRequest>,
 	client: Client,
@@ -77,13 +99,7 @@ export const spectatorWatchTargetAction = (
 	const lobby = client.lobby
 	if (!lobby) return
 
-	if (!client.isSpectator) {
-		if (client.isInMatch) return
-		client.role = 'spectator'
-		client.isSpectator = true
-		client.isReadyLobby = false
-		broadcastLobbyPlayerUpdated(lobby, client)
-	}
+	if (!ensureSpectatorRole(lobby, client)) return
 
 	if (!isWatchableTarget(lobby, targetPlayerId)) {
 		lobby.spectatorTargets.delete(client.id)
@@ -112,14 +128,8 @@ export const spectatorRequestSnapshotAction = (
 	const lobby = client.lobby
 	if (!lobby) return
 
-	if (!client.isSpectator) {
-		if (client.isInMatch) return
-		client.role = 'spectator'
-		client.isSpectator = true
-		client.isReadyLobby = false
-		broadcastLobbyPlayerUpdated(lobby, client)
-	}
 	if (lobby.spectatorTargets.get(client.id) !== targetPlayerId) return
+	if (!ensureSpectatorRole(lobby, client)) return
 	if (!isWatchableTarget(lobby, targetPlayerId)) return
 
 	const lastRequestAt = lobby.spectatorSnapshotRequestAt.get(client.id) ?? 0
